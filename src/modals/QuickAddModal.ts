@@ -3,12 +3,11 @@ import { ColumnSchema } from '../types/index';
 import { FieldNames } from '../core/task-file-manager';
 import { normalizePropertyValue } from '../core/property-types';
 import { ConfirmModal } from './ConfirmModal';
-import { ColorCoderManager } from '../core/ColorCoderManager';
 
 export class QuickAddModal extends Modal {
 	constructor(
 		app: App,
-		private manager: ColorCoderManager,
+		private manager: any,
 		private boardFile: TFile,
 		private schema: ColumnSchema[],
 		private properties: string[] = [],
@@ -190,16 +189,14 @@ export class QuickAddModal extends Modal {
 							this.app,
 							'Task already exists',
 							`A file named "${base}.md" already exists in this folder. Create "${proposed}" instead?`,
-							() => {
-								void (async () => {
-									const retry = await this.manager.createTask(folderPath, payload, { fileName: proposed }, this.boardFile);
-									if (retry.success) {
-										new Notice(`Task created as ${proposed}`);
-										this.close();
-									} else {
-										new Notice(`Failed to create task: ${retry.error?.message ?? 'unknown error'}`);
-									}
-								})();
+							async () => {
+								const retry = await this.manager.createTask(folderPath, payload, { fileName: proposed }, this.boardFile);
+								if (retry.success) {
+									new Notice(`Task created as ${proposed}`);
+									this.close();
+								} else {
+									new Notice(`Failed to create task: ${retry.error?.message ?? 'unknown error'}`);
+								}
 							},
 							'Create'
 						).open();

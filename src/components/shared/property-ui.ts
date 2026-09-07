@@ -178,11 +178,9 @@ export function renderPropertyRow(
 				cls: 'cc-props-folder',
 				value: prop.refBoardPath ?? '',
 			});
-			input.addEventListener('change', () => {
-				void (async () => {
-					prop.refBoardPath = input.value.trim() || undefined;
-					await opts.onChange();
-				})();
+			input.addEventListener('change', async () => {
+				prop.refBoardPath = input.value.trim() || undefined;
+				await opts.onChange();
 			});
 		}
 		if (opts.stat) {
@@ -571,11 +569,9 @@ export function renderColorRuleRow(
 		cls: 'cc-props-name cc-rule-name',
 		value: rule.name,
 	});
-	nameInput.addEventListener('change', () => {
-		void (async () => {
-			rule.name = nameInput.value;
-			await onChange();
-		})();
+	nameInput.addEventListener('change', async () => {
+		rule.name = nameInput.value;
+		await onChange();
 	});
 
 	renderKindToggle(header, rule, properties, onChange, () => {
@@ -630,20 +626,18 @@ function renderKindToggle(
 		const btn = seg.createEl('button', { text: label, cls: `cc-kind-btn cc-kind-${kind}` });
 		if ((rule.kind ?? 'condition') === kind) btn.addClass('is-active');
 		buttons.push(btn);
-		btn.addEventListener('click', () => {
-			void (async () => {
-				if ((rule.kind ?? 'condition') === kind) return;
-				rule.kind = kind;
-				if (kind === 'gradient' && (!rule.gradientValues || rule.gradientValues.length === 0)) {
-					seedGradientFromProperty(rule, properties);
-				}
-				// Highlight live: flip the is-active class immediately, then
-				// re-render the body for the new kind.
-				buttons.forEach(b => b.removeClass('is-active'));
-				btn.addClass('is-active');
-				await onChange();
-				refresh();
-			})();
+		btn.addEventListener('click', async () => {
+			if ((rule.kind ?? 'condition') === kind) return;
+			rule.kind = kind;
+			if (kind === 'gradient' && (!rule.gradientValues || rule.gradientValues.length === 0)) {
+				seedGradientFromProperty(rule, properties);
+			}
+			// Highlight live: flip the is-active class immediately, then
+			// re-render the body for the new kind.
+			buttons.forEach(b => b.removeClass('is-active'));
+			btn.addClass('is-active');
+			await onChange();
+			refresh();
 		});
 	}
 }
@@ -665,11 +659,9 @@ function renderConditionEditor(
 		columnSel
 			.addOptions(opts)
 			.setValue(rule.columnId)
-			.onChange((value) => {
-				void (async () => {
-					rule.columnId = value;
-					await onChange();
-				})();
+			.onChange(async (value) => {
+				rule.columnId = value;
+				await onChange();
 			});
 	} else {
 		const columnInput = line2.createEl('input', {
@@ -678,11 +670,9 @@ function renderConditionEditor(
 			cls: 'cc-rule-column',
 			value: rule.columnId,
 		});
-		columnInput.addEventListener('change', () => {
-			void (async () => {
-				rule.columnId = columnInput.value;
-				await onChange();
-			})();
+		columnInput.addEventListener('change', async () => {
+			rule.columnId = columnInput.value;
+			await onChange();
 		});
 	}
 
@@ -701,11 +691,9 @@ function renderConditionEditor(
 			is_not_empty: 'is not empty',
 		})
 		.setValue(rule.operator)
-		.onChange((value) => {
-			void (async () => {
-				rule.operator = value as ColorRule['operator'];
-				await onChange();
-			})();
+		.onChange(async (value) => {
+			rule.operator = value as ColorRule['operator'];
+			await onChange();
 		});
 
 	const valueInput = line2.createEl('input', {
@@ -714,11 +702,9 @@ function renderConditionEditor(
 		cls: 'cc-rule-value',
 		value: rule.value,
 	});
-	valueInput.addEventListener('change', () => {
-		void (async () => {
-			rule.value = valueInput.value;
-			await onChange();
-		})();
+	valueInput.addEventListener('change', async () => {
+		rule.value = valueInput.value;
+		await onChange();
 	});
 
 	const line3 = containerEl.createDiv({ cls: 'cc-props-line' });
@@ -777,13 +763,11 @@ function renderGradientEditor(
 		columnSel
 			.addOptions(opts)
 			.setValue(rule.columnId)
-			.onChange((value) => {
-				void (async () => {
-					rule.columnId = value;
-					seedGradientFromProperty(rule, properties);
-					await onChange();
-					refresh();
-				})();
+			.onChange(async (value) => {
+				rule.columnId = value;
+				seedGradientFromProperty(rule, properties);
+				await onChange();
+				refresh();
 			});
 	} else {
 		const columnInput = propLine.createEl('input', {
@@ -792,11 +776,9 @@ function renderGradientEditor(
 			cls: 'cc-rule-column',
 			value: rule.columnId,
 		});
-		columnInput.addEventListener('change', () => {
-			void (async () => {
-				rule.columnId = columnInput.value;
-				await onChange();
-			})();
+		columnInput.addEventListener('change', async () => {
+			rule.columnId = columnInput.value;
+			await onChange();
 		});
 	}
 
@@ -918,14 +900,14 @@ function renderGradientEditor(
 		// Re-color every auto circle to the current interpolated color.
 		for (const c of autoCircles) {
 			const col = c.getColor();
-			c.el.setCssStyles({ background: col, color: contrastColor(col) });
+			c.el.setAttribute('style', `background:${col};color:${contrastColor(col)}`);
 		}
 		if (values.length < 2) {
-			preview.setCssStyles({ background: 'transparent', color: 'var(--text-muted)' });
+			preview.setAttribute('style', 'background:transparent;color:var(--text-muted)');
 			return;
 		}
 		const stops = values.map((_, i) => colorAt(i, 'color', 'auto'));
-		preview.setCssStyles({ background: `linear-gradient(90deg, ${stops.join(', ')})`, color: '#fff' });
+		preview.setAttribute('style', `background:linear-gradient(90deg, ${stops.join(', ')});color:#fff`);
 	};
 
 	renderPoints();
@@ -945,12 +927,10 @@ function renderPointValue(
 ): void {
 	const wrap = row.createDiv({ cls: 'cc-gradient-value' });
 	const input = wrap.createEl('input', { type: 'text', placeholder: 'value', cls: 'cc-rule-value', value: cfg.value });
-	input.addEventListener('change', () => {
-		void (async () => {
-			cfg.value = input.value.trim() || cfg.value;
-			await onChange();
-			refresh();
-		})();
+	input.addEventListener('change', async () => {
+		cfg.value = input.value.trim() || cfg.value;
+		await onChange();
+		refresh();
 	});
 }
 
@@ -1017,22 +997,20 @@ function renderColorLock(
 	});
 	setIcon(lockBtn, locked ? 'lock' : 'unlock');
 
-	lockBtn.addEventListener('click', () => {
-		void (async () => {
-			if (locked) {
-				// Unlock: default the override to the auto-picked color. Compute it
-				// BEFORE flipping cfg.auto, since colorAt() treats an unlocked value
-				// with a stored color as an override.
-				const autoColor = getAutoColor();
-				if (autoKey === 'auto') { cfg.auto = false; cfg.color = autoColor; }
-				else { cfg.autoText = false; cfg.textColor = autoColor; }
-			} else {
-				if (autoKey === 'auto') cfg.auto = true; else cfg.autoText = true;
-			}
-			renderColorLock(cell, key, autoKey, cfg, onChange, updateSwatch, getAutoColor, autoCircles);
-			updateSwatch();
-			await onChange();
-		})();
+	lockBtn.addEventListener('click', async () => {
+		if (locked) {
+			// Unlock: default the override to the auto-picked color. Compute it
+			// BEFORE flipping cfg.auto, since colorAt() treats an unlocked value
+			// with a stored color as an override.
+			const autoColor = getAutoColor();
+			if (autoKey === 'auto') { cfg.auto = false; cfg.color = autoColor; }
+			else { cfg.autoText = false; cfg.textColor = autoColor; }
+		} else {
+			if (autoKey === 'auto') cfg.auto = true; else cfg.autoText = true;
+		}
+		renderColorLock(cell, key, autoKey, cfg, onChange, updateSwatch, getAutoColor, autoCircles);
+		updateSwatch();
+		await onChange();
 	});
 }
 
@@ -1043,6 +1021,16 @@ function contrastColor(hex: string): string {
 	// Perceived luminance (Rec. 709).
 	const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
 	return lum > 150 ? '#212121' : '#FFFFFF';
+}
+
+/** Tiny hex interpolation used for the gradient preview swatch. */
+function lerpHex(a: string, b: string, t: number): string {
+	const pa = parseInt(a.slice(1), 16);
+	const pb = parseInt(b.slice(1), 16);
+	const r = Math.round(((pa >> 16) & 0xff) + (((pb >> 16) & 0xff) - ((pa >> 16) & 0xff)) * t);
+	const g = Math.round(((pa >> 8) & 0xff) + (((pb >> 8) & 0xff) - ((pa >> 8) & 0xff)) * t);
+	const bl = Math.round((pa & 0xff) + ((pb & 0xff) - (pa & 0xff)) * t);
+	return `#${((1 << 24) | (r << 16) | (g << 8) | bl).toString(16).slice(1).toUpperCase()}`;
 }
 
 /* ──────────────────────────────────────────────────────────────────────

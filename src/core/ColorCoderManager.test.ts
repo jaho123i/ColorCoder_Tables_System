@@ -2,43 +2,6 @@ import { describe, it, expect, vi } from 'vitest';
 import { serializeBoardConfig, deserializeBoardConfig, ColorCoderManager } from './ColorCoderManager';
 import { DEFAULT_BOARD_CONFIG, BoardConfig, ViewConfig } from '../types/index';
 import { TaskFileSchema } from '../types/task-schema';
-import { TFile } from 'obsidian';
-
-class MockTFile {
-	path: string;
-	name: string;
-	extension: string;
-	parent: MockTFolder | null;
-
-	constructor(path: string) {
-		this.path = path;
-		this.name = path.split('/').pop() || '';
-		this.extension = this.name.split('.').pop() || '';
-		this.parent = null;
-	}
-}
-
-class MockTFolder {
-	path: string;
-	name: string;
-	parent: MockTFolder | null;
-	children: (MockTFile | MockTFolder)[];
-
-	constructor(path: string) {
-		this.path = path;
-		this.name = path.split('/').pop() || '';
-		this.parent = null;
-		this.children = [];
-	}
-}
-
-// Make instanceof work for our mock classes
-Object.defineProperty(MockTFile, Symbol.hasInstance, {
-	value: (instance: unknown) => instance instanceof MockTFile,
-});
-Object.defineProperty(MockTFolder, Symbol.hasInstance, {
-	value: (instance: unknown) => instance instanceof MockTFolder,
-});
 
 const mockVault = (content: string) => ({
 	cachedRead: () => Promise.resolve(content),
@@ -149,7 +112,7 @@ describe('createBoard', () => {
 
 describe('getAvailableProperties', () => {
 	it('collects all non-internal property names from tasks', () => {
-		const manager = new ColorCoderManager({ vault: {} } as any, 'board.json');
+		const manager = new ColorCoderManager({ vault: {} }, 'board.json');
 		const makeTask = (overrides: Partial<TaskFileSchema>): TaskFileSchema => ({
 			_file: 'a.md',
 			_title: 'A',
@@ -173,12 +136,12 @@ describe('getAvailableProperties', () => {
 	});
 
 	it('returns empty for no tasks', () => {
-		const manager = new ColorCoderManager({ vault: {} } as any, 'board.json');
+		const manager = new ColorCoderManager({ vault: {} }, 'board.json');
 		expect(manager.getAvailableProperties([])).toEqual([]);
 	});
 
 	it('omits keys that are empty on every task', () => {
-		const manager = new ColorCoderManager({ vault: {} } as any, 'board.json');
+		const manager = new ColorCoderManager({ vault: {} }, 'board.json');
 		const makeTask = (overrides: Partial<TaskFileSchema>): TaskFileSchema => ({
 			_file: 'a.md',
 			_title: 'A',
@@ -204,7 +167,7 @@ describe('getAvailableProperties', () => {
 	});
 
 	it('hides only the structural canonical keys', () => {
-		const manager = new ColorCoderManager({ vault: {} } as any, 'board.json');
+		const manager = new ColorCoderManager({ vault: {} }, 'board.json');
 		const makeTask = (overrides: Partial<TaskFileSchema>): TaskFileSchema => ({
 			_file: 'a.md',
 			_title: 'A',
@@ -243,15 +206,13 @@ describe('getAvailableProperties', () => {
 
 describe('getTasksForBoard', () => {
 	it('excludes the board file itself from the task list', async () => {
-		const board = new MockTFile('folder/MyBoard.md');
-		const taskFile = new MockTFile('folder/task.md');
+		const board = { path: 'folder/MyBoard.md', name: 'MyBoard.md', basename: 'MyBoard', parent: { path: 'folder' }, extension: 'md' };
+		const taskFile = { path: 'folder/task.md', name: 'task.md', basename: 'task', parent: { path: 'folder' }, extension: 'md' };
 		const boardContent = '---\nccBoard: true\nschema: []\nviews: []\npageSize: 30\ncardFontSize: 18\n---\n';
-		const folder = new MockTFolder('folder');
-		folder.children = [taskFile, board];
 		const vault = {
 			cachedRead: (f: any) => Promise.resolve(f === board ? boardContent : '---\nStatus: To do\n---\n'),
 			getAbstractFileByPath: (p: string) =>
-				p === 'folder' ? folder
+				p === 'folder' ? { children: [taskFile, board] }
 				: p === 'folder/task.md' ? taskFile
 				: p === 'folder/MyBoard.md' ? board
 				: null,
@@ -262,7 +223,7 @@ describe('getTasksForBoard', () => {
 			defaultBoardConfig: { schema: [], views: [] },
 		} as any);
 
-		const result = await manager.getTasksForBoard(board as unknown as TFile);
+		const result = await manager.getTasksForBoard(board as any);
 
 		expect(result.success).toBe(true);
 		expect(result.data?.length).toBe(1);
@@ -270,16 +231,14 @@ describe('getTasksForBoard', () => {
 	});
 
 	it('excludes every board file in the folder, not just the current one', async () => {
-		const board = new MockTFile('folder/MyBoard.md');
-		const otherBoard = new MockTFile('folder/Other-board.md');
-		const taskFile = new MockTFile('folder/task.md');
+		const board = { path: 'folder/MyBoard.md', name: 'MyBoard.md', basename: 'MyBoard', parent: { path: 'folder' }, extension: 'md' };
+		const otherBoard = { path: 'folder/Other-board.md', name: 'Other-board.md', basename: 'Other-board', parent: { path: 'folder' }, extension: 'md' };
+		const taskFile = { path: 'folder/task.md', name: 'task.md', basename: 'task', parent: { path: 'folder' }, extension: 'md' };
 		const boardContent = '---\nccBoard: true\nschema: []\nviews: []\ncolorRules: []\n---\n';
-		const folder = new MockTFolder('folder');
-		folder.children = [taskFile, board, otherBoard];
 		const vault = {
 			cachedRead: (f: any) => Promise.resolve(f === board || f === otherBoard ? boardContent : '---\nStatus: To do\n---\n'),
 			getAbstractFileByPath: (p: string) =>
-				p === 'folder' ? folder
+				p === 'folder' ? { children: [taskFile, board, otherBoard] }
 				: p === 'folder/task.md' ? taskFile
 				: p === 'folder/MyBoard.md' ? board
 				: p === 'folder/Other-board.md' ? otherBoard
@@ -291,7 +250,7 @@ describe('getTasksForBoard', () => {
 			defaultBoardConfig: { schema: [], views: [] },
 		} as any);
 
-		const result = await manager.getTasksForBoard(board as unknown as TFile);
+		const result = await manager.getTasksForBoard(board as any);
 
 		expect(result.success).toBe(true);
 		expect(result.data?.length).toBe(1);
@@ -364,7 +323,7 @@ describe('getVaultPropertyStats', () => {
 			'b.md': '---\nStatus: Done\n---\n',
 			'board-board.md': '---\nschema: []\nviews: []\ncolorRules: []\n---\n',
 		});
-		const manager = new ColorCoderManager({ vault } as any, 'board.json');
+		const manager = new ColorCoderManager({ vault }, 'board.json');
 
 		const stats = await manager.getVaultPropertyStats();
 		const keys = stats.map(s => s.key);
@@ -400,7 +359,7 @@ describe('updateViewConfig', () => {
 			cachedRead: () => Promise.resolve(boardContent),
 			modify,
 		};
-		const manager = new ColorCoderManager({ vault } as any, 'board.json');
+		const manager = new ColorCoderManager({ vault }, 'board.json');
 		const updater = (view: ViewConfig): ViewConfig => ({ ...view, groupByColumnId: 'Team' });
 
 		const ok = await manager.updateViewConfig(file as any, updater);
@@ -432,7 +391,7 @@ describe('cleanupRareProperties', () => {
 			'b.md': '---\nStatus: Done\nRareTag: y\n---\n',
 			'c.md': '---\nStatus: To do\n---\n',
 		});
-		const manager = new ColorCoderManager({ vault } as any, 'board.json');
+		const manager = new ColorCoderManager({ vault }, 'board.json');
 
 		const result = await manager.cleanupRareProperties(3);
 
@@ -452,7 +411,7 @@ describe('cleanupRareProperties', () => {
 			'a.md': '---\nStatus: To do\n---\n',
 			'b.md': '---\nStatus: Done\n---\n',
 		});
-		const manager = new ColorCoderManager({ vault } as any, 'board.json');
+		const manager = new ColorCoderManager({ vault }, 'board.json');
 
 		const result = await manager.cleanupRareProperties(2);
 		expect(result.success).toBe(true);

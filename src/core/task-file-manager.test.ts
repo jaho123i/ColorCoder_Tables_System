@@ -30,29 +30,16 @@ class MockTFolder {
 	}
 }
 
-// Make instanceof work for our mock classes
-Object.defineProperty(MockTFile, Symbol.hasInstance, {
-	value: (instance: unknown) => instance instanceof MockTFile,
-});
-Object.defineProperty(MockTFolder, Symbol.hasInstance, {
-	value: (instance: unknown) => instance instanceof MockTFolder,
-});
-
 const createMockApp = () => {
 	const vault = {
 		getAbstractFileByPath: vi.fn(),
 		read: vi.fn(),
 		create: vi.fn(),
 		modify: vi.fn(),
-		getMarkdownFiles: vi.fn(),
-		configDir: '.obsidian',
-	};
-	const fileManager = {
-		trashFile: vi.fn(),
+		trash: vi.fn(),
 	};
 	return {
 		vault,
-		fileManager,
 		workspace: {
 			getActiveFile: vi.fn(),
 		},
@@ -212,12 +199,15 @@ describe('TaskFileManager', () => {
 			expect(mockApp.vault.create).toHaveBeenCalled();
 			const callArgs = mockApp.vault.create.mock.calls[0];
 			expect(callArgs[0]).toBe('folder/Test Task.md');
-			expect(callArgs[1]).toContain('title: Test Task');
+			// Title is derived from filename, not written to frontmatter.
+			expect(callArgs[1]).not.toContain('title:');
 			// Empty canonical defaults are omitted — no id/status/priority noise.
 			expect(callArgs[1]).not.toContain('id:');
 			expect(callArgs[1]).not.toContain('status:');
 			expect(callArgs[1]).not.toContain('priority:');
 			expect(callArgs[1]).not.toContain('dueDate:');
+			// Updated At is written for change tracking.
+			expect(callArgs[1]).toContain('Updated At:');
 		});
 
 		it('writes canonical fields the caller actually provided', async () => {
@@ -286,12 +276,12 @@ describe('TaskFileManager', () => {
 		it('moves file to trash', async () => {
 			const mockFile = new MockTFile('test.md');
 			mockApp.vault.getAbstractFileByPath.mockReturnValue(mockFile);
-			mockApp.fileManager.trashFile.mockResolvedValue(undefined);
+			mockApp.vault.trash.mockResolvedValue(undefined);
 
 			const result = await manager.deleteTask('test.md');
 
 			expect(result.success).toBe(true);
-			expect(mockApp.fileManager.trashFile).toHaveBeenCalledWith(mockFile);
+			expect(mockApp.vault.trash).toHaveBeenCalledWith(mockFile, true);
 		});
 	});
 

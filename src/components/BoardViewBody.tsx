@@ -22,6 +22,69 @@ export interface BoardViewBodyProps {
 
 export default ({ columns, swimlanes, colorFor, dnd, onCardClick, onBodyPreview, onFieldClick, onToggleColumnHidden, cardFields, pageSize = 0, colorGroupPanels = false }: BoardViewBodyProps) => {
 	const hasSwimlanes = swimlanes.length > 0;
+	// Ref to the main scrollable container for auto-scroll during drag.
+	const mainScrollRef = React.useRef<HTMLDivElement>(null);
+	const scrollFrameRef = React.useRef<number | null>(null);
+	// Store mouse position for the animation loop (avoids stale event objects).
+	const mousePosRef = React.useRef<{ y: number } | null>(null);
+
+	// Auto-scroll animation loop: runs at ~60fps while dragging near edges.
+	const scrollLoop = React.useCallback(() => {
+		const container = mainScrollRef.current;
+		const pos = mousePosRef.current;
+		if (!container || !pos) {
+			scrollFrameRef.current = null;
+			return;
+		}
+		const rect = container.getBoundingClientRect();
+		const scrollThreshold = 50;
+		const scrollSpeed = 8;
+		const distanceFromTop = pos.y - rect.top;
+		const distanceFromBottom = rect.bottom - pos.y;
+
+		if (distanceFromTop < scrollThreshold && container.scrollTop > 0) {
+			container.scrollTop -= scrollSpeed;
+			scrollFrameRef.current = requestAnimationFrame(scrollLoop);
+		} else if (distanceFromBottom < scrollThreshold && container.scrollTop + container.clientHeight < container.scrollHeight) {
+			container.scrollTop += scrollSpeed;
+			scrollFrameRef.current = requestAnimationFrame(scrollLoop);
+		} else {
+			scrollFrameRef.current = null;
+		}
+	}, []);
+
+	const handleDragOver = React.useCallback((e: React.DragEvent) => {
+		// Don't preventDefault on the main container - allows native scroll during drag
+		e.dataTransfer.dropEffect = 'move';
+		mousePosRef.current = { y: e.clientY };
+		if (!scrollFrameRef.current) {
+			scrollFrameRef.current = requestAnimationFrame(scrollLoop);
+		}
+	}, [scrollLoop]);
+
+	const handleDragLeave = React.useCallback((e: React.DragEvent) => {
+		if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+			mousePosRef.current = null;
+			if (scrollFrameRef.current) {
+				cancelAnimationFrame(scrollFrameRef.current);
+				scrollFrameRef.current = null;
+			}
+		}
+	}, []);
+
+	const handleDropCapture = React.useCallback(() => {
+		mousePosRef.current = null;
+		if (scrollFrameRef.current) {
+			cancelAnimationFrame(scrollFrameRef.current);
+			scrollFrameRef.current = null;
+		}
+	}, []);
+
+	React.useEffect(() => {
+		return () => {
+			if (scrollFrameRef.current) cancelAnimationFrame(scrollFrameRef.current);
+		};
+	}, []);
 
 	if (!hasSwimlanes && columns.length === 0) {
 		return <div className="board-empty">No tasks to display</div>;
@@ -29,7 +92,13 @@ export default ({ columns, swimlanes, colorFor, dnd, onCardClick, onBodyPreview,
 
 	if (hasSwimlanes) {
 		return (
-			<div className="board-swimlanes">
+			<div
+				className="board-swimlanes"
+				ref={mainScrollRef}
+				onDragOver={handleDragOver}
+				onDragLeave={handleDragLeave}
+				onDropCapture={handleDropCapture}
+			>
 				{swimlanes.map(lane => (
 					<BoardSwimlane
 						key={lane.id}

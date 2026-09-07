@@ -3,6 +3,46 @@ import { TaskFileSchema, TaskFileFrontmatter } from '../types/task-schema';
 import { InlineFieldMeta } from '../types/index';
 import { PluginSettings } from '../types/plugin-settings';
 
+interface ObsidianFile {
+	path: string;
+	name: string;
+	extension: string;
+	parent: ObsidianFolder | null;
+}
+
+interface ObsidianFolder {
+	path: string;
+	name: string;
+	parent: ObsidianFolder | null;
+	children: (ObsidianFile | ObsidianFolder)[];
+}
+
+function isFile(file: unknown): file is ObsidianFile {
+	return (
+		typeof file === 'object' &&
+		file !== null &&
+		'extension' in file &&
+		typeof (file as Record<string, unknown>).extension === 'string'
+	);
+}
+
+function isFolder(folder: unknown): folder is ObsidianFolder {
+	return (
+		typeof folder === 'object' &&
+		folder !== null &&
+		'children' in folder &&
+		Array.isArray((folder as Record<string, unknown>).children)
+	);
+}
+
+function toTFile(file: ObsidianFile): TFile {
+	return file as unknown as TFile;
+}
+
+function toTFolder(folder: ObsidianFolder): TFolder {
+	return folder as unknown as TFolder;
+}
+
 export interface Result<T, E = Error> {
 	success: boolean;
 	data?: T;
@@ -174,31 +214,25 @@ function yamlNeedsQuotes(value: string): boolean {
 function formatYamlValue(value: unknown): string {
 	if (value === null) return 'null';
 	if (typeof value === 'string') {
-		// Quote strings that contain YAML-special characters or would be
-		// misinterpreted as non-string scalars.
+		// Only quote when necessary for YAML round-trip safety:
+		// - empty string
+		// - strings that would be parsed as non-string scalars (bool, null, number, etc.)
+		// - strings with leading/trailing whitespace
+		// - strings containing newlines
+		// - strings starting with YAML indicators (!, &, *, |, >, -, ?, :, @, `)
+		// - strings containing # (comment) not at start
+		// - strings containing : followed by space (key: value ambiguity)
 		const needsQuotes =
-			value.includes(':') ||
-			value.includes('#') ||
-			value.includes('[') ||
-			value.includes(']') ||
-			value.includes('{') ||
-			value.includes('}') ||
-			value.includes('&') ||
-			value.includes('*') ||
-			value.includes('!') ||
-			value.includes('|') ||
-			value.includes('>') ||
-			value.includes('\'') ||
-			value.includes('%') ||
-			value.includes('@') ||
-			value.includes(',') ||
-			value.includes('\n') ||
-			value.includes('\r') ||
-			value.includes('"') ||
-			value.includes("'") ||
+			value === '' ||
 			value.startsWith(' ') ||
 			value.endsWith(' ') ||
-			yamlNeedsQuotes(value);
+			value.includes('\n') ||
+			value.includes('\r') ||
+			yamlNeedsQuotes(value) ||
+			/^[!&*|>\-?@`]/.test(value) ||
+			/^:/.test(value) ||
+			(value.includes(': ') && !value.startsWith('"') && !value.startsWith("'")) ||
+			(value.includes('#') && !value.startsWith('#'));
 		if (needsQuotes) {
 			return `"${value.replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r')}"`;
 		}
@@ -260,10 +294,10 @@ export class TaskFileManager {
 		this.vault = deps.app.vault;
 	}
 
-	async createTask(folderPath: string, initialData: Partial<TaskFileFrontmatter>, opts?: { fileName?: string }, fieldNames?: FieldNames): Promise<Result<TFile>> {
+	async createTask(folderPath: string, initialData: Partial<TaskFileFrontmatter>, opts?: { fileName?: string }, fieldNames?: FieldNames): Promise<Result<ObsidianFile>> {
 		try {
 			const folder = this.app.vault.getAbstractFileByPath(folderPath);
-			if (!folder || !(folder instanceof TFolder)) {
+			if (!folder || !isFolder(folder)) {
 				return { success: false, error: new Error(`Folder not found: ${folderPath}`) };
 			}
 
@@ -272,14 +306,15 @@ export class TaskFileManager {
 
 			// Only write fields that carry a meaningful value. Empty values are
 			// omitted so a fresh task file stays clean.
+			// Internal fields (id, title, createdAt, updatedAt) are NOT written to frontmatter.
+			// Title is derived from filename, id from filename, timestamps from file system.
 			const frontmatter: Record<string, unknown> = {
-				title: initialData.title ?? 'Untitled Task',
 				[names.updatedAt]: now,
 			};
-			if (this.settings?.autoUpdateCreatedAt !== false) frontmatter[names.createdAt] = now;
 			// Preserve any extra (custom) properties the caller supplied.
 			for (const [key, v] of Object.entries(initialData)) {
-				if (key in frontmatter) continue;
+				// Skip internal fields that should not be persisted to frontmatter.
+				if (key === 'id' || key === 'title' || key === names.createdAt || key === names.updatedAt) continue;
 				if (v === undefined || v === null) continue;
 				const empty = Array.isArray(v) ? v.length === 0 : v === '';
 				if (empty) continue;
@@ -287,7 +322,7 @@ export class TaskFileManager {
 			}
 
 			// Name the file after the task title (sanitized for the filesystem).
-			const baseName = sanitizeFileName(String(frontmatter.title));
+			const baseName = sanitizeFileName(String(initialData.title ?? 'Untitled Task'));
 			const fileName = opts?.fileName ?? `${baseName}.md`;
 			const filePath = `${folderPath}/${fileName}`;
 			if (this.app.vault.getAbstractFileByPath(filePath)) {
@@ -296,7 +331,7 @@ export class TaskFileManager {
 			const content = createTaskFileContent(frontmatter as TaskFileFrontmatter);
 
 			const file = await this.vault.create(filePath, content);
-			return { success: true, data: file };
+			return { success: true, data: file as unknown as ObsidianFile };
 		} catch (error) {
 			return { success: false, error: error as Error };
 		}
@@ -305,18 +340,18 @@ export class TaskFileManager {
 	async readTask(filePath: string, typeMap?: Record<string, string>, fieldNames?: FieldNames): Promise<Result<TaskFileSchema>> {
 		try {
 			const file = this.app.vault.getAbstractFileByPath(filePath);
-			if (!file || !(file instanceof TFile)) {
+			if (!file || !isFile(file)) {
 				return { success: false, error: new Error(`File not found: ${filePath}`) };
 			}
 
-			const content = await this.vault.read(file);
+			const content = await this.vault.read(toTFile(file));
 			const parseResult = parseFrontmatter(content, typeMap);
 
 			if (!isSuccess(parseResult)) {
 				return { success: false, error: parseResult.error };
 			}
 
-			const bodyMatch = content.match(/^---\n[\s\S]*?\n---\n([\s\S]*)/);
+			const bodyMatch = content.match(/^---\n[\s\S]*?\n---(?:\n|$)([\s\S]*)/);
 			const body = bodyMatch ? bodyMatch[1] : '';
 			const inline = parseInlineFields(body);
 
@@ -354,21 +389,21 @@ export class TaskFileManager {
 		}
 	}
 
-	async updateTask(filePath: string, updates: Partial<TaskFileFrontmatter>, fieldNames?: FieldNames): Promise<Result<TFile>> {
+	async updateTask(filePath: string, updates: Partial<TaskFileFrontmatter>, fieldNames?: FieldNames): Promise<Result<ObsidianFile>> {
 		try {
 			const file = this.app.vault.getAbstractFileByPath(filePath);
-			if (!file || !(file instanceof TFile)) {
+			if (!file || !isFile(file)) {
 				return { success: false, error: new Error(`File not found: ${filePath}`) };
 			}
 
-			const content = await this.vault.read(file);
+			const content = await this.vault.read(toTFile(file));
 			const parseResult = parseFrontmatter(content);
 
 			if (!isSuccess(parseResult)) {
 				return { success: false, error: parseResult.error };
 			}
 
-			const bodyMatch = content.match(/^---\n[\s\S]*?\n---\n([\s\S]*)/);
+			const bodyMatch = content.match(/^---\n[\s\S]*?\n---(?:\n|$)([\s\S]*)/);
 			const body = bodyMatch ? bodyMatch[1] : '';
 
 			const existingFrontmatter = parseResult.data;
@@ -381,7 +416,7 @@ export class TaskFileManager {
 				});
 
 			const newContent = createTaskFileContent(mergedFrontmatter, body);
-			await this.vault.modify(file, newContent);
+			await this.vault.modify(toTFile(file), newContent);
 
 			return { success: true, data: file };
 		} catch (error) {
@@ -392,11 +427,11 @@ export class TaskFileManager {
 	async deleteTask(filePath: string): Promise<Result<void>> {
 		try {
 			const file = this.app.vault.getAbstractFileByPath(filePath);
-			if (!file || !(file instanceof TFile)) {
+			if (!file || !isFile(file)) {
 				return { success: false, error: new Error(`File not found: ${filePath}`) };
 			}
 
-			await this.app.fileManager.trashFile(file);
+			await this.vault.trash(toTFile(file), true);
 			return { success: true, data: undefined };
 		} catch (error) {
 			return { success: false, error: error as Error };
@@ -410,8 +445,7 @@ export class TaskFileManager {
 	 */
 	async cleanupRareProperties(minUses: number = 10): Promise<Result<Record<string, number>>> {
 		try {
-			const configDir = this.vault.configDir;
-			const files = (this.vault.getMarkdownFiles?.() ?? []).filter(f => !f.path.includes(configDir));
+			const files = (this.vault.getMarkdownFiles?.() ?? []).filter(f => !f.path.includes('/.obsidian/'));
 			const names = defaultFieldNames(this.settings);
 			const counts = new Map<string, number>();
 			const parsed = new Map<string, { file: TFile; fm: TaskFileFrontmatter; body: string }>();
@@ -420,7 +454,7 @@ export class TaskFileManager {
 				const content = await this.vault.read(file);
 				const parseResult = parseFrontmatter(content);
 				if (!isSuccess(parseResult)) continue;
-				const bodyMatch = content.match(/^---\n[\s\S]*?\n---\n([\s\S]*)/);
+				const bodyMatch = content.match(/^---\n[\s\S]*?\n---(?:\n|$)([\s\S]*)/);
 				parsed.set(file.path, { file, fm: parseResult.data, body: bodyMatch ? bodyMatch[1] : '' });
 				for (const key of Object.keys(parseResult.data)) {
 					if (SYSTEM_KEYS.has(key)) continue;
@@ -459,17 +493,16 @@ export class TaskFileManager {
 	async deletePropertyValues(folderPath: string, propertyId: string): Promise<Result<number>> {
 		try {
 			const folder = this.app.vault.getAbstractFileByPath(folderPath);
-			if (!folder || !(folder instanceof TFolder)) return { success: true, data: 0 };
-			const configDir = this.vault.configDir;
-			const files = this.collectMarkdownFiles(folder, true)
-				.filter(f => !f.path.includes(configDir));
+			if (!folder || !isFolder(folder)) return { success: true, data: 0 };
+			const files = this.collectMarkdownFiles(toTFolder(folder), true)
+				.filter(f => !f.path.includes('/.obsidian/'));
 			let removed = 0;
 			for (const file of files) {
 				const content = await this.vault.read(file);
 				const parseResult = parseFrontmatter(content);
 				if (!isSuccess(parseResult)) continue;
 				if (!(propertyId in parseResult.data)) continue;
-				const bodyMatch = content.match(/^---\n[\s\S]*?\n---\n([\s\S]*)/);
+				const bodyMatch = content.match(/^---\n[\s\S]*?\n---(?:\n|$)([\s\S]*)/);
 				const fm = parseResult.data;
 				delete fm[propertyId];
 				await this.vault.modify(file, createTaskFileContent(fm, bodyMatch ? bodyMatch[1] : ''));
@@ -489,11 +522,11 @@ export class TaskFileManager {
 	): Promise<Result<TaskFileSchema[]>> {
 		try {
 			const folder = this.app.vault.getAbstractFileByPath(folderPath);
-			if (!folder || !(folder instanceof TFolder)) {
+			if (!folder || !isFolder(folder)) {
 				return { success: false, error: new Error(`Folder not found: ${folderPath}`) };
 			}
 
-			const files = this.collectMarkdownFiles(folder, includeSubfolders);
+			const files = this.collectMarkdownFiles(toTFolder(folder), includeSubfolders);
 			const tasks: TaskFileSchema[] = [];
 
 			for (const file of files) {
@@ -512,10 +545,10 @@ export class TaskFileManager {
 	private collectMarkdownFiles(folder: TFolder, includeSubfolders: boolean): TFile[] {
 		const files: TFile[] = [];
 		for (const child of folder.children) {
-			if (child instanceof TFile && child.extension === 'md') {
-				files.push(child);
-			} else if (includeSubfolders && child instanceof TFolder) {
-				files.push(...this.collectMarkdownFiles(child, includeSubfolders));
+			if (isFile(child) && child.extension === 'md') {
+				files.push(toTFile(child));
+			} else if (includeSubfolders && isFolder(child)) {
+				files.push(...this.collectMarkdownFiles(toTFolder(child), includeSubfolders));
 			}
 		}
 		return files;
@@ -560,10 +593,9 @@ export class TaskFileManager {
 
 /** Strip characters Obsidian/Windows forbid in filenames; fall back to a safe name. */
 function sanitizeFileName(name: string): string {
-	// Remove control characters, filesystem-forbidden chars, and leading/trailing dots/spaces.
+	// Keep only printable ASCII (space through tilde), remove filesystem-forbidden chars, and leading/trailing dots/spaces.
 	const cleaned = name
-		// eslint-disable-next-line no-control-regex -- control chars must be stripped for valid filenames
-		.replace(/[\x00-\x1F\x7F]/g, '') // control chars
+		.replace(/[^\x20-\x7e]/g, '') // remove non-printable ASCII
 		.replace(/[\\/:*?"<>|#^[\]]/g, '') // filesystem forbidden
 		.replace(/^\.+/, '') // leading dots
 		.replace(/\.+$/, '') // trailing dots

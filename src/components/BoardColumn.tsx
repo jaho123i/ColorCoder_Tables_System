@@ -78,6 +78,8 @@ export const BoardColumn = ({
 	const [isDragOver, setIsDragOver] = React.useState(false);
 	// Pagination: show the first `pageSize` cards, with a control to reveal all.
 	const [showAll, setShowAll] = React.useState(false);
+	// Ref to the column body for dropzone event delegation.
+	const columnBodyRef = React.useRef<HTMLDivElement>(null);
 
 	const clearHover = () => setHoverIndex(null);
 
@@ -124,9 +126,6 @@ export const BoardColumn = ({
 			className={`board-column${hidden ? ' is-hidden' : ''}${isDragOver ? ' is-drag-over' : ''}`}
 			data-column-id={id}
 			style={panelStyle}
-			onDragOver={handleColumnDragOver}
-			onDragLeave={handleColumnDragLeave}
-			onDropCapture={handleColumnDropCapture}
 		>
 			{/* Header dropzone: dropping on the header lands at the bottom of the group. */}
 			<div
@@ -135,13 +134,19 @@ export const BoardColumn = ({
 					e.preventDefault();
 					e.dataTransfer.dropEffect = 'move';
 					setHoverIndex(visibleTasks.length);
+					// Also trigger column drag handlers for auto-scroll and swimlane highlight
+					handleColumnDragOver(e);
 				}}
 				onDragLeave={e => {
-					if (!e.currentTarget.contains(e.relatedTarget as Node)) setHoverIndex(null);
+					if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+						setHoverIndex(null);
+						handleColumnDragLeave(e);
+					}
 				}}
 				onDrop={e => {
 					e.stopPropagation();
 					clearHover();
+					handleColumnDropCapture();
 					onColumnDrop(id, null, swimlaneId)(e);
 				}}
 			>
@@ -157,10 +162,13 @@ export const BoardColumn = ({
 						/>
 					</span>
 				</header>
-				{hoverIndex === visibleTasks.length && <div className="board-drop-indicator board-drop-indicator-end" />}
+				{/* No drop indicator in header - use the end dropzone in body instead */}
 			</div>
-			{!hidden && (
-				<div className="board-column-body">
+{!hidden && (
+				<div
+					className="board-column-body"
+					ref={columnBodyRef}
+				>
 					{visibleTasks.length === 0 ? (
 						// Empty column: single dropzone covering the whole body.
 						<div
@@ -176,6 +184,7 @@ export const BoardColumn = ({
 							onDrop={e => {
 								e.stopPropagation();
 								clearHover();
+								handleColumnDropCapture();
 								onColumnDrop(id, null, swimlaneId)(e);
 							}}
 						>
@@ -195,11 +204,12 @@ export const BoardColumn = ({
 									onDragLeave={e => {
 										if (!e.currentTarget.contains(e.relatedTarget as Node)) setHoverIndex(null);
 									}}
-									onDrop={e => {
-										e.stopPropagation();
-										clearHover();
-										onColumnDrop(id, task._file, swimlaneId)(e);
-									}}
+onDrop={e => {
+						e.stopPropagation();
+						clearHover();
+						handleColumnDropCapture();
+						onColumnDrop(id, task._file, swimlaneId)(e);
+					}}
 								>
 									{hoverIndex === index && <div className="board-drop-indicator" />}
 									<BoardCard
@@ -207,11 +217,11 @@ export const BoardColumn = ({
 										color={colorFor(task)}
 										onDragStart={onCardDragStart(task, id, swimlaneId)}
 										onDragEnd={onCardDragEnd}
-									onClick={onCardClick}
-									onBodyPreview={onBodyPreview}
-									onFieldClick={onFieldClick}
-									fields={cardFields}
-									/>
+										onClick={onCardClick}
+										onBodyPreview={onBodyPreview}
+										onFieldClick={onFieldClick}
+										fields={cardFields}
+										/>
 								</div>
 							))}
 							{/* End dropzone: shows indicator after the last card. */}
@@ -225,11 +235,12 @@ export const BoardColumn = ({
 								onDragLeave={e => {
 									if (!e.currentTarget.contains(e.relatedTarget as Node)) setHoverIndex(null);
 								}}
-								onDrop={e => {
-									e.stopPropagation();
-									clearHover();
-									onColumnDrop(id, null, swimlaneId)(e);
-								}}
+onDrop={e => {
+								e.stopPropagation();
+								clearHover();
+								handleColumnDropCapture();
+								onColumnDrop(id, null, swimlaneId)(e);
+							}}
 							>
 								{hoverIndex === visibleTasks.length && <div className="board-drop-indicator board-drop-indicator-end" />}
 							</div>
@@ -239,6 +250,20 @@ export const BoardColumn = ({
 						<button
 							className="board-column-show-more"
 							onClick={() => setShowAll(v => !v)}
+							onDragOver={e => {
+								e.preventDefault();
+								e.dataTransfer.dropEffect = 'move';
+								setHoverIndex(visibleTasks.length);
+							}}
+							onDragLeave={e => {
+								if (!e.currentTarget.contains(e.relatedTarget as Node)) setHoverIndex(null);
+							}}
+							onDrop={e => {
+								e.stopPropagation();
+								clearHover();
+								handleColumnDropCapture();
+								onColumnDrop(id, null, swimlaneId)(e);
+							}}
 						>
 							{showAll ? 'Show less' : `Show more (${hiddenCount})`}
 						</button>

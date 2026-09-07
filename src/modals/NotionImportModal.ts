@@ -1,7 +1,6 @@
 import { App, Modal, Notice, TFolder, TFile } from 'obsidian';
 import { FolderPickerModal } from './FolderPickerModal';
 import { parseNotionTask } from '../core/notion-importer';
-import { ColorCoderManager } from '../core/ColorCoderManager';
 
 /**
  * Import a Notion Markdown export into a ColorCoder board.
@@ -14,7 +13,7 @@ import { ColorCoderManager } from '../core/ColorCoderManager';
  *  4. A board file is created in the destination folder.
  */
 export class NotionImportModal extends Modal {
-	constructor(app: App, private manager: ColorCoderManager) {
+	constructor(app: App, private manager: any) {
 		super(app);
 	}
 
@@ -68,8 +67,11 @@ export class NotionImportModal extends Modal {
 						continue;
 					}
 					// Preserve every Notion property as-is (schema-driven import).
-					const props = { ...task.frontmatter, title: task.title };
-					const result = await this.manager.createTask(destPath, props);
+					const { id, createdAt, updatedAt, title, ...props } = task.frontmatter;
+					const result = await this.manager.createTask(destPath, {
+						title: task.title,
+						...props,
+					});
 					if (result.success) stats.created++;
 					else stats.failed++;
 				}

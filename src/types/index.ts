@@ -264,7 +264,7 @@ export interface InlineFieldMeta {
 }
 
 export interface NoteRow {
-	_file: string;
+	_file: any;
 	_title: string;
 	_inlineFields?: Record<string, InlineFieldMeta>;
 	[key: string]: unknown;

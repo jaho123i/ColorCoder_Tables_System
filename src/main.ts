@@ -120,7 +120,7 @@ export default class ColorCoderPlugin extends Plugin {
 			if (!file.path.toLowerCase().endsWith('.md')) return;
 			this.app.workspace.iterateAllLeaves(leaf => {
 				if (leaf.view instanceof ColorCoderView) {
-					void leaf.view.refresh();
+					void (leaf.view as ColorCoderView).refresh();
 				}
 			});
 		};
@@ -131,9 +131,9 @@ export default class ColorCoderPlugin extends Plugin {
 			// Handle board file rename
 			this.app.workspace.iterateAllLeaves(leaf => {
 				if (leaf.view instanceof ColorCoderView) {
-					const boardFile = leaf.view.getBoardFile();
+					const boardFile = (leaf.view as ColorCoderView).getBoardFile();
 					if (boardFile && oldPath === boardFile.path) {
-						void leaf.view.setBoardFile(file);
+						(leaf.view as ColorCoderView).setBoardFile(file);
 					}
 				}
 			});
@@ -160,7 +160,7 @@ export default class ColorCoderPlugin extends Plugin {
 	refreshAllBoards() {
 		this.app.workspace.iterateAllLeaves(leaf => {
 			if (leaf.view instanceof ColorCoderView) {
-				void leaf.view.refresh();
+				void (leaf.view as ColorCoderView).refresh();
 			}
 		});
 	}
@@ -174,12 +174,10 @@ export default class ColorCoderPlugin extends Plugin {
 			return;
 		}
 
-		new ColorCoderPickerModal(this.app, boards, file => {
-			void (async () => {
-				const config = await this.manager.readConfig(file);
-				const fieldNames = await this.manager.getEffectiveFieldNames(file, config);
-				new QuickAddModal(this.app, this.manager, file, config.schema, undefined, fieldNames).open();
-			})();
+		new ColorCoderPickerModal(this.app, boards, async file => {
+			const config = await this.manager.readConfig(file);
+			const fieldNames = await this.manager.getEffectiveFieldNames(file, config);
+			new QuickAddModal(this.app, this.manager, file, config.schema, undefined, fieldNames).open();
 		}).open();
 	}
 

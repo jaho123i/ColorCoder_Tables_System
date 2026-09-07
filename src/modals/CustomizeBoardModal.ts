@@ -5,7 +5,6 @@ import { renderPropertiesTab, renderColorRulesTab, renderGeneralTab, preserveScr
 import { resolveGroupField } from '../hooks/useBoardData';
 import { ConfirmModal } from './ConfirmModal';
 import { PromptModal } from './PromptModal';
-import { ColorCoderManager } from '../core/ColorCoderManager';
 
 /** Fallback board file name when the database file name is cleared. */
 const DEFAULT_BOARD_FILE_NAME = 'ColorCoder-board';
@@ -25,7 +24,7 @@ const DEFAULT_BOARD_FILE_NAME = 'ColorCoder-board';
 export class CustomizeBoardModal extends Modal {
 	constructor(
 		app: App,
-		private manager: ColorCoderManager,
+		private manager: any,
 		private boardFile: TFile,
 		private view: ViewConfig,
 		private schema: ColumnSchema[],
@@ -107,15 +106,12 @@ export class CustomizeBoardModal extends Modal {
 			if (id === lastTab && now - lastSwitch < 350) return;
 			lastTab = id;
 			lastSwitch = now;
-			const validTabs = ['general', 'view', 'properties', 'colors'] as const;
-			if (validTabs.includes(id as typeof validTabs[number])) {
-				this.activeTab = id as 'general' | 'view' | 'properties' | 'colors';
-				renderTabs();
-				showPane();
-			}
+			this.activeTab = id as 'general' | 'view' | 'properties' | 'colors';
+			renderTabs();
+			showPane();
 		};
 		const onTabEvent = (e: Event) => {
-			const btn = (e.target instanceof HTMLElement ? e.target.closest('.cc-settings-tab') : null) as HTMLElement | null;
+			const btn = (e.target as HTMLElement).closest('.cc-settings-tab') as HTMLElement | null;
 			if (btn?.dataset.tab) activate(btn.dataset.tab);
 		};
 		tabs.addEventListener('pointerdown', onTabEvent);
@@ -325,21 +321,19 @@ onRemove: (prop) => {
 					refresh: () => renderProps(),
 					autoFields: {
 						createdAt: {
-							enabled: this.manager?.getSettings()?.autoUpdateCreatedAt !== false,
+							enabled: this.manager?.settings?.autoUpdateCreatedAt !== false,
 							fieldName: stagedBoard.createdAtFieldName,
 							onChange: (v) => {
-								const s = this.manager?.getSettings();
-								if (s) s.autoUpdateCreatedAt = v;
+								if (this.manager?.settings) this.manager.settings.autoUpdateCreatedAt = v;
 								this.markDirty();
 							},
 							onRename: (currentName) => this.promptRenameAutoField('createdAt', currentName, stagedBoard, renderProps, boardSchema),
 						},
 						updatedAt: {
-							enabled: this.manager?.getSettings()?.autoUpdateUpdatedAt !== false,
+							enabled: this.manager?.settings?.autoUpdateUpdatedAt !== false,
 							fieldName: stagedBoard.updatedAtFieldName,
 							onChange: (v) => {
-								const s = this.manager?.getSettings();
-								if (s) s.autoUpdateUpdatedAt = v;
+								if (this.manager?.settings) this.manager.settings.autoUpdateUpdatedAt = v;
 								this.markDirty();
 							},
 							onRename: (currentName) => this.promptRenameAutoField('updatedAt', currentName, stagedBoard, renderProps, boardSchema),
@@ -522,7 +516,7 @@ onRemove: (prop) => {
 
 		const overrideAsDefaults = async () => {
 			await applyCurrentBoard();
-			const s = this.manager.getSettings();
+			const s = this.manager.settings;
 			s.defaultBoardConfig = { schema: buildFullSchema(), views: [buildView(this.view)] };
 			s.pageSize = stagedBoard.pageSize;
 			s.colorGroupPanels = stagedBoard.colorGroupPanels;
@@ -608,50 +602,48 @@ onRemove: (prop) => {
 			`Rename ${label} field`,
 			`New frontmatter key for the ${label.toLowerCase()} timestamp.`,
 			currentName,
-			(newName) => {
-				void (async () => {
-					if (!newName || newName === currentName) return;
-					// Warn (with a user action) when the new name collides with an
-					// existing property — including one created or renamed earlier in
-					// this same session — or with the other auto field.
-					const otherAuto = kind === 'createdAt' ? stagedBoard.updatedAtFieldName : stagedBoard.createdAtFieldName;
-					const collides = schema.some(p => (p.name ?? p.id) === newName) || newName === otherAuto;
-					if (collides) {
-						const proceed = await new Promise<boolean>(resolve => {
-							new ConfirmModal(
-								this.app,
-								'Duplicate field name',
-								`Another property is already named "${newName}". Two properties with the same name can be confusing. Use it anyway?`,
-								() => resolve(true),
-								'Use anyway',
-								() => resolve(false),
-								true
-							).open();
-						});
-						if (!proceed) return;
-					}
-					const ok = await new Promise<boolean>(resolve => {
+			async (newName) => {
+				if (!newName || newName === currentName) return;
+				// Warn (with a user action) when the new name collides with an
+				// existing property — including one created or renamed earlier in
+				// this same session — or with the other auto field.
+				const otherAuto = kind === 'createdAt' ? stagedBoard.updatedAtFieldName : stagedBoard.createdAtFieldName;
+				const collides = schema.some(p => (p.name ?? p.id) === newName) || newName === otherAuto;
+				if (collides) {
+					const proceed = await new Promise<boolean>(resolve => {
 						new ConfirmModal(
 							this.app,
-							'Rename field',
-							`All existing "${currentName}" values in this board will be renamed to "${newName}", and new tasks will use it. Continue?`,
+							'Duplicate field name',
+							`Another property is already named "${newName}". Two properties with the same name can be confusing. Use it anyway?`,
 							() => resolve(true),
-							'Rename',
-							() => resolve(false)
+							'Use anyway',
+							() => resolve(false),
+							true
 						).open();
 					});
-					if (!ok) return;
-					if (kind === 'createdAt') stagedBoard.createdAtFieldName = newName;
-					else stagedBoard.updatedAtFieldName = newName;
-					// Gather repeated renames of the same field into one pending entry
-					// (keep the first old name, update to the latest new name) so the
-					// Apply summary shows a single line instead of one per rename.
-					const existing = this.pendingRenames.find(r => r.kind === kind);
-					if (existing) existing.newName = newName;
-					else this.pendingRenames.push({ kind, oldName: currentName, newName });
-					this.markDirty();
-					refresh();
-				})();
+					if (!proceed) return;
+				}
+				const ok = await new Promise<boolean>(resolve => {
+					new ConfirmModal(
+						this.app,
+						'Rename field',
+						`All existing "${currentName}" values in this board will be renamed to "${newName}", and new tasks will use it. Continue?`,
+						() => resolve(true),
+						'Rename',
+						() => resolve(false)
+					).open();
+				});
+				if (!ok) return;
+				if (kind === 'createdAt') stagedBoard.createdAtFieldName = newName;
+				else stagedBoard.updatedAtFieldName = newName;
+				// Gather repeated renames of the same field into one pending entry
+				// (keep the first old name, update to the latest new name) so the
+				// Apply summary shows a single line instead of one per rename.
+				const existing = this.pendingRenames.find(r => r.kind === kind);
+				if (existing) existing.newName = newName;
+				else this.pendingRenames.push({ kind, oldName: currentName, newName });
+				this.markDirty();
+				refresh();
 			}
 		).open();
 	}

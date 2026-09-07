@@ -48,6 +48,37 @@ export const BoardSwimlane = ({
 	// within the same swimlane without flickering.
 	const [isDragOver, setIsDragOver] = React.useState(false);
 	const dragLeaveTimer = React.useRef<number | null>(null);
+	// Ref to the scrollable swimlane columns container for horizontal auto-scroll during drag.
+	const swimlaneColumnsRef = React.useRef<HTMLDivElement>(null);
+	// Auto-scroll animation frame ID.
+	const scrollFrameRef = React.useRef<number | null>(null);
+	// Store mouse position for the animation loop (avoids stale event objects).
+	const mousePosRef = React.useRef<{ x: number } | null>(null);
+
+	// Horizontal auto-scroll animation loop: runs at ~60fps while dragging near edges.
+	const scrollLoop = React.useCallback(() => {
+		const container = swimlaneColumnsRef.current;
+		const pos = mousePosRef.current;
+		if (!container || !pos) {
+			scrollFrameRef.current = null;
+			return;
+		}
+		const rect = container.getBoundingClientRect();
+		const scrollThreshold = 50;
+		const scrollSpeed = 8;
+		const distanceFromLeft = pos.x - rect.left;
+		const distanceFromRight = rect.right - pos.x;
+
+		if (distanceFromLeft < scrollThreshold && container.scrollLeft > 0) {
+			container.scrollLeft -= scrollSpeed;
+			scrollFrameRef.current = requestAnimationFrame(scrollLoop);
+		} else if (distanceFromRight < scrollThreshold && container.scrollLeft + container.clientWidth < container.scrollWidth) {
+			container.scrollLeft += scrollSpeed;
+			scrollFrameRef.current = requestAnimationFrame(scrollLoop);
+		} else {
+			scrollFrameRef.current = null;
+		}
+	}, []);
 	// Wrap onColumnDrop to include the swimlane ID. Accept the swimlaneId parameter
 	// passed by BoardColumn (which receives it as a prop) so the correct target
 	// swimlane is always forwarded, even if the component is reused.
@@ -68,6 +99,12 @@ export const BoardSwimlane = ({
 				dragLeaveTimer.current = null;
 			}, 50);
 		}
+		// Cancel auto-scroll
+		mousePosRef.current = null;
+		if (scrollFrameRef.current) {
+			cancelAnimationFrame(scrollFrameRef.current);
+			scrollFrameRef.current = null;
+		}
 	};
 
 	// Capture-phase drag over: fires before child columns' handlers, so we can
@@ -80,6 +117,11 @@ export const BoardSwimlane = ({
 			dragLeaveTimer.current = null;
 		}
 		setIsDragOver(true);
+		// Trigger horizontal auto-scroll
+		mousePosRef.current = { x: e.clientX };
+		if (!scrollFrameRef.current) {
+			scrollFrameRef.current = requestAnimationFrame(scrollLoop);
+		}
 	};
 
 	// Called by child columns when a drop occurs in this swimlane.
@@ -89,17 +131,15 @@ export const BoardSwimlane = ({
 			window.clearTimeout(dragLeaveTimer.current);
 			dragLeaveTimer.current = null;
 		}
+		// Cancel auto-scroll
+		mousePosRef.current = null;
+		if (scrollFrameRef.current) {
+			cancelAnimationFrame(scrollFrameRef.current);
+			scrollFrameRef.current = null;
+		}
 	}, []);
 
-	// Cleanup timer on unmount.
-	React.useEffect(() => {
-		return () => {
-			if (dragLeaveTimer.current) window.clearTimeout(dragLeaveTimer.current);
-		};
-	}, []);
-
-	// Global dragend handler: clears highlight when any drag operation ends
-	// (drop or cancel), even if dragleave doesn't fire on the swimlane.
+	// Also clear highlight on any drag end (drop or cancel) as a safety net.
 	React.useEffect(() => {
 		const onDragEnd = () => {
 			setIsDragOver(false);
@@ -107,16 +147,27 @@ export const BoardSwimlane = ({
 				window.clearTimeout(dragLeaveTimer.current);
 				dragLeaveTimer.current = null;
 			}
+			mousePosRef.current = null;
+			if (scrollFrameRef.current) {
+				cancelAnimationFrame(scrollFrameRef.current);
+				scrollFrameRef.current = null;
+			}
 		};
 		window.addEventListener('dragend', onDragEnd);
 		return () => window.removeEventListener('dragend', onDragEnd);
 	}, []);
 
+	// Cleanup timer on unmount.
+	React.useEffect(() => {
+		return () => {
+			if (dragLeaveTimer.current) window.clearTimeout(dragLeaveTimer.current);
+			if (scrollFrameRef.current) cancelAnimationFrame(scrollFrameRef.current);
+		};
+	}, []);
+
 	return (
 		<div
 			className={`board-swimlane${hidden ? ' is-hidden' : ''}${isDragOver ? ' is-drag-over' : ''}`}
-			onDragOverCapture={handleDragOverCapture}
-			onDragLeave={handleDragLeave}
 		>
 			<header
 				className="board-swimlane-header"
@@ -126,7 +177,12 @@ export const BoardSwimlane = ({
 				<span className="board-swimlane-name">{name}</span>
 			</header>
 			{!hidden && (
-				<div className="board-swimlane-columns">
+				<div
+					className="board-swimlane-columns"
+					ref={swimlaneColumnsRef}
+					onDragOverCapture={handleDragOverCapture}
+					onDragLeave={handleDragLeave}
+				>
 					{columns.map(column => (
 						<BoardColumn
 							key={column.id}

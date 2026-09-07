@@ -1,4 +1,4 @@
-import { TFile, WorkspaceLeaf, View, App } from 'obsidian';
+import { TFile, WorkspaceLeaf, View } from 'obsidian';
 import * as React from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { TaskFileSchema } from '../types/task-schema';
@@ -11,12 +11,11 @@ import { QuickAddModal } from '../modals/QuickAddModal';
 import { BodyPreviewModal } from '../modals/BodyPreviewModal';
 import { FieldValueModal } from '../modals/FieldValueModal';
 import { inferPropertyType } from '../core/property-types';
-import ColorCoderPlugin from '../main';
 
 export const VIEW_TYPE_COLORCODER = 'colorcoder-view';
 
 export class ColorCoderView extends View {
-	app: App;
+	app: any;
 	icon: string = 'table';
 
 	private root: Root | null = null;
@@ -29,7 +28,7 @@ export class ColorCoderView extends View {
 	/** Capacitor back-button listener (Android system back); removed on close. */
 	private capacitorBackListener: { remove: () => void } | null = null;
 
-	constructor(leaf: WorkspaceLeaf, private plugin: ColorCoderPlugin) {
+	constructor(leaf: WorkspaceLeaf, private plugin: any) {
 		super(leaf);
 		this.app = plugin?.app ?? null;
 	}
@@ -88,7 +87,7 @@ export class ColorCoderView extends View {
 		this.registerDomEvent(window, 'popstate', () => {
 			this.closeTaskTab();
 		});
-		const capacitorApp = (window as unknown as { Capacitor?: { Plugins?: { App?: { addListener: (event: string, callback: () => void) => { remove: () => void } } } } })?.Capacitor?.Plugins?.App;
+		const capacitorApp = (window as any)?.Capacitor?.Plugins?.App;
 		if (capacitorApp?.addListener) {
 			this.capacitorBackListener = capacitorApp.addListener('backButton', () => {
 				this.closeTaskTab();
@@ -129,7 +128,7 @@ export class ColorCoderView extends View {
 		};
 	}
 
-	async setState(state: { boardFilePath?: string | null } | null | undefined, _result?: unknown): Promise<void> {
+	async setState(state: any, _result?: any): Promise<void> {
 		if (state?.boardFilePath) {
 			const file = this.app?.vault?.getFileByPath(state.boardFilePath) ?? null;
 			if (file) await this.setBoardFile(file);
@@ -167,11 +166,13 @@ export class ColorCoderView extends View {
 				const result = await manager.getTasksForBoard(this.boardFile);
 				if (result.success && result.data) {
 					tasks.push(...result.data);
+				} else {
+					console.error('ColorCoder: getTasksForBoard failed', result.error);
 				}
 				config = await manager.readConfig(this.boardFile);
 			}
-		} catch {
-			// Load failure is non-fatal; board will render empty.
+		} catch (e) {
+			console.error('ColorCoder: loadAndRender error', e);
 		}
 
 		this.tasks = tasks;
@@ -269,9 +270,10 @@ export class ColorCoderView extends View {
 			// (which fires alongside our Capacitor listener).
 			await leaf.setViewState(
 				{ type: VIEW_TYPE_COLORCODER, state: { boardFilePath: this.boardFile?.path ?? null } },
+				{},
 				{ history: true }
 			);
-			await leaf.openFile(file);
+			await leaf.openFile(file, { history: true });
 			this.taskLeaves.push(leaf);
 			history.pushState({ colorcoder: 'task' }, '');
 		}
@@ -284,7 +286,7 @@ export class ColorCoderView extends View {
 
 	/** Edit a card property's value inline (clicked a pill on the tile). */
 	private openFieldValue(task: TaskFileSchema, field: string, config: BoardConfig): void {
-		if (!this.app || !this.boardFile) return;
+		if (!this.app) return;
 		// Board schema wins (type + options); otherwise infer the type from the
 		// current value so the editor still picks the right control.
 		const prop =
@@ -319,6 +321,10 @@ export class ColorCoderView extends View {
 		const colorGroupPanels = config.colorGroupPanels ?? false;
 		const cardFontSize = config.cardFontSize ?? 14;
 		const compactMode = config.compactMode ?? this.plugin?.settings?.compactMode ?? false;
+		const boardName =
+			view.name ??
+			this.boardFile?.basename.replace(/\.md$/i, '') ??
+			'Board';
 
 		this.root.render(
 			React.createElement(
@@ -338,14 +344,12 @@ export class ColorCoderView extends View {
 					onGroupByChange: (property: string) => void this.handleGroupByChange(property),
 					onSwimlaneByChange: (property: string) => void this.handleSwimlaneByChange(property),
 					onToggleColumnHidden: (columnId: string) => void this.handleToggleColumnHidden(columnId),
-					onCustomize: () => void this.openCustomize(),
-					onAddTask: () => void this.openQuickAdd(config),
+					onCustomize: () => this.openCustomize(),
+					onAddTask: () => this.openQuickAdd(config),
 					onCardClick: (task: TaskFileSchema) => void this.openTaskFile(task),
-					onBodyPreview: (task: TaskFileSchema) => void this.openBodyPreview(task),
-					onFieldClick: (task: TaskFileSchema, field: string) => void this.openFieldValue(task, field, config),
-					onMoveTask: (taskFile: string, toColumnId: string, beforeTaskFile?: string | null, swimlaneId?: string): void => {
-						void (async () => {
-							if (!this.boardFile || !manager) return;
+					onBodyPreview: (task: TaskFileSchema) => this.openBodyPreview(task),
+					onFieldClick: (task: TaskFileSchema, field: string) => this.openFieldValue(task, field, config),
+					onMoveTask: async (taskFile: string, toColumnId: string, beforeTaskFile?: string | null, swimlaneId?: string) => {
 						// Column ids are `${groupByField}:${value}`; write the target
 						// value to the same field that produced the column.
 						let field = groupByColumnId;
@@ -370,61 +374,65 @@ export class ColorCoderView extends View {
 								swimlaneValue = swimlaneId.slice(swimlaneId.indexOf(':') + 1);
 							}
 						}
-						// Persist per-group card order: remove the task from every
-						// group's order, then insert it before the drop target (or
-						// at the bottom when dropped on the header/empty space).
-						const order = { ...(this.currentView.boardTaskOrder ?? {}) };
-						for (const key of Object.keys(order)) {
-							order[key] = order[key].filter(f => f !== taskFile);
-						}
-						// Seed the target column's order with every task currently
-						// in it, so the drop position resolves even when the target
-						// card was never explicitly ordered (otherwise indexOf
-						// returns -1 and the card lands at the bottom).
-						const inColumn = this.tasks
-							.filter(t => {
-								const v = t[field];
-								return value === ''
-									? (v === undefined || v === null || v === '')
-									: String(v) === value;
-							})
-							.map(t => t._file);
-						const current = order[toColumnId] ?? [];
-						const full = [...current, ...inColumn.filter(f => !current.includes(f))];
-						const idx = beforeTaskFile ? full.indexOf(beforeTaskFile) : -1;
-						order[toColumnId] =
-							idx >= 0
-								? [...full.slice(0, idx), taskFile, ...full.slice(idx)]
-								: [...full, taskFile];
-						// Optimistic local update: modify the task in-memory so the
-						// board re-renders instantly without a full reload.
-						const taskIdx = this.tasks.findIndex(t => t._file === taskFile);
-						if (taskIdx >= 0) {
-							const updatedTask = { ...this.tasks[taskIdx] };
-							updatedTask[field] = value;
-							if (swimlaneField && swimlaneValue !== undefined) {
-								updatedTask[swimlaneField] = swimlaneValue;
+						if (manager) {
+							// Persist per-group card order: remove the task from every
+							// group's order, then insert it before the drop target (or
+							// at the bottom when dropped on the header/empty space).
+							const order = { ...(this.currentView.boardTaskOrder ?? {}) };
+							for (const key of Object.keys(order)) {
+								order[key] = order[key].filter(f => f !== taskFile);
 							}
-							this.tasks[taskIdx] = updatedTask;
+							// Seed the target column's order with every task currently
+							// in it, so the drop position resolves even when the target
+							// card was never explicitly ordered (otherwise indexOf
+							// returns -1 and the card lands at the bottom).
+							const inColumn = this.tasks
+								.filter(t => {
+									const v = t[field];
+									return value === ''
+										? (v === undefined || v === null || v === '')
+										: String(v) === value;
+								})
+								.map(t => t._file);
+							const current = order[toColumnId] ?? [];
+							const full = [...current, ...inColumn.filter(f => !current.includes(f))];
+							const idx = beforeTaskFile ? full.indexOf(beforeTaskFile) : -1;
+							order[toColumnId] =
+								idx >= 0
+									? [...full.slice(0, idx), taskFile, ...full.slice(idx)]
+									: [...full, taskFile];
+							// Optimistic local update: modify the task in-memory so the
+							// board re-renders instantly without a full reload.
+							const taskIdx = this.tasks.findIndex(t => t._file === taskFile);
+							if (taskIdx >= 0) {
+								const updatedTask = { ...this.tasks[taskIdx] };
+								updatedTask[field] = value;
+								if (swimlaneField && swimlaneValue !== undefined) {
+									updatedTask[swimlaneField] = swimlaneValue;
+								}
+								this.tasks[taskIdx] = updatedTask;
+							}
+							// Update local view config for immediate re-render.
+							this.currentView = { ...this.currentView, boardTaskOrder: order };
+							// Persist to disk — AWAIT the field updates so the optimistic
+							// state doesn't get reverted by a re-render before the write completes.
+							await manager.updateViewConfig(this.boardFile, (v: ViewConfig) => ({
+								...v,
+								boardTaskOrder: order,
+							}));
+							await manager.updateTaskField(this.boardFile, taskFile, field, value);
+							if (swimlaneField && swimlaneValue !== undefined) {
+								await manager.updateTaskField(this.boardFile, taskFile, swimlaneField, swimlaneValue);
+							}
+							// Reload board config to pick up any schema changes (e.g. new select options
+							// adopted via autoAdoptSelectValue) and re-render.
+							const updatedConfig = await manager.readConfig(this.boardFile);
+							this.currentConfig = updatedConfig;
+							this.renderBoard(updatedConfig);
 						}
-						// Update local view config for immediate re-render.
-						this.currentView = { ...this.currentView, boardTaskOrder: order };
-						// Persist to disk — AWAIT the field updates so the optimistic
-						// state doesn't get reverted by a re-render before the write completes.
-						await manager.updateViewConfig(this.boardFile, (v: ViewConfig) => ({
-							...v,
-							boardTaskOrder: order,
-						}));
-						await manager.updateTaskField(this.boardFile, taskFile, field, value);
-						if (swimlaneField && swimlaneValue !== undefined) {
-							await manager.updateTaskField(this.boardFile, taskFile, swimlaneField, swimlaneValue);
-						}
-						// Re-render with updated local state.
-						this.renderBoard(this.currentConfig);
-					})();
-				},
-			})
-		)
-	);
+					},
+				})
+			)
+		);
 	}
 }

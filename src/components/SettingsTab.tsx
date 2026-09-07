@@ -1,9 +1,8 @@
-import { App, PluginSettingTab, Notice, Setting, SettingDefinition } from 'obsidian';
+import { App, PluginSettingTab, Notice } from 'obsidian';
 import { ColumnSchema } from '../types/index';
-import { renderColorRulesTab, renderPropertiesTab, renderGeneralTab } from './shared/property-ui';
+import { renderColorRulesTab, renderPropertiesTab, renderGeneralTab, preserveScroll } from './shared/property-ui';
 import { PromptModal } from '../modals/PromptModal';
 import { ConfirmModal } from '../modals/ConfirmModal';
-import ColorCoderPlugin from '../main';
 
 const DEFAULT_DATABASE_FILE_NAME = 'ColorCoder-board';
 
@@ -14,33 +13,35 @@ const DEFAULT_PROPERTY: Omit<ColumnSchema, 'id'> = {
 };
 
 export class ColorCoderSettingTab extends PluginSettingTab {
-	plugin: ColorCoderPlugin;
+	plugin: any;
 
 	// Settings are split into submenu tabs; Properties holds the *default*
 	// property definitions that new boards inherit.
 	private activeTab: 'general' | 'properties' | 'colors' = 'general';
 
-	constructor(app: App, plugin: ColorCoderPlugin) {
+	constructor(app: App, plugin: any) {
 		super(app, plugin);
 		this.plugin = plugin;
 	}
 
-	// Declarative settings API (Obsidian 1.13+) — this plugin uses a complex
-	// tabbed UI with dynamic content, so we return an empty definition list
-	// and rely on the imperative display() method for rendering.
-	getSettingDefinitions(): SettingDefinition[] {
-		return [];
-	}
-
-	// Use update() instead of display() for Obsidian 1.13+ compatibility.
-	// This delegates to display() for our imperative tabbed UI.
-	update(): void {
-		this.display();
-	}
-
 	display(): void {
 		const { containerEl } = this;
-		new Setting(containerEl).setName('Tables').setHeading();
+		// Preserve scroll position across re-renders (e.g. adding a rule),
+		// so the page doesn't jump back to the top. A render error in one tab
+		// must not block switching to the others.
+		preserveScroll(containerEl, () => {
+			containerEl.empty();
+			try {
+				this.renderBody(containerEl);
+			} catch (err) {
+				console.error('ColorCoder settings render error:', err);
+				containerEl.createDiv({ text: `Settings error: ${(err as Error)?.message ?? err}`, cls: 'setting-item-description' });
+			}
+		});
+	}
+
+	private renderBody(containerEl: HTMLElement): void {
+		containerEl.createEl('h2', { text: 'ColorCoder Tables' });
 
 		// ── Submenu tab bar ─────────────────────────────────────
 		const tabs = containerEl.createDiv({ cls: 'cc-settings-tabs' });
@@ -53,7 +54,7 @@ export class ColorCoderSettingTab extends PluginSettingTab {
 			if (suffix) btn.createSpan({ text: suffix, cls: 'cc-tab-suffix' });
 			btn.addEventListener('click', () => {
 				this.activeTab = id;
-				this.update();
+				this.display();
 			});
 		};
 		renderTabButton('general', 'General', '(default)');
@@ -110,56 +111,54 @@ export class ColorCoderSettingTab extends PluginSettingTab {
 			`Rename ${label} field`,
 			`New frontmatter key for the ${label.toLowerCase()} timestamp.`,
 			currentName,
-			(newName) => {
-				void (async () => {
-					if (!newName || newName === currentName) return;
-					// Warn (with a user action) when the new name collides with an
-					// existing property or with the other auto field.
-					const schema = this.plugin.settings?.defaultBoardConfig?.schema ?? [];
-					const otherAuto = kind === 'createdAt'
-						? (this.plugin.settings?.updatedAtFieldName ?? 'Updated At')
-						: (this.plugin.settings?.createdAtFieldName ?? 'Created At');
-					const collides = schema.some((p: ColumnSchema) => (p.name ?? p.id) === newName) || newName === otherAuto;
-					if (collides) {
-						const proceed = await new Promise<boolean>(resolve => {
-							new ConfirmModal(
-								this.app,
-								'Duplicate field name',
-								`Another property is already named "${newName}". Two properties with the same name can be confusing. Use it anyway?`,
-								() => resolve(true),
-								'Use anyway',
-								() => resolve(false),
-								true
-							).open();
-						});
-						if (!proceed) return;
-					}
-					const ok = await new Promise<boolean>(resolve => {
+			async (newName) => {
+				if (!newName || newName === currentName) return;
+				// Warn (with a user action) when the new name collides with an
+				// existing property or with the other auto field.
+				const schema = this.plugin.settings?.defaultBoardConfig?.schema ?? [];
+				const otherAuto = kind === 'createdAt'
+					? (this.plugin.settings?.updatedAtFieldName ?? 'Updated At')
+					: (this.plugin.settings?.createdAtFieldName ?? 'Created At');
+				const collides = schema.some((p: ColumnSchema) => (p.name ?? p.id) === newName) || newName === otherAuto;
+				if (collides) {
+					const proceed = await new Promise<boolean>(resolve => {
 						new ConfirmModal(
 							this.app,
-							'Rename field',
-							`New tasks will stamp the ${label.toLowerCase()} timestamp under "${newName}" instead of "${currentName}". Existing files are not changed. Continue?`,
+							'Duplicate field name',
+							`Another property is already named "${newName}". Two properties with the same name can be confusing. Use it anyway?`,
 							() => resolve(true),
-							'Rename',
-							() => resolve(false)
+							'Use anyway',
+							() => resolve(false),
+							true
 						).open();
 					});
-					if (!ok) return;
-					if (kind === 'updatedAt') {
-						this.plugin.settings.updatedAtFieldName = newName;
-						const schema = this.plugin.settings?.defaultBoardConfig?.schema ?? [];
-						const lastEdit = schema.find((p: ColumnSchema) => p.type === 'lastEdit');
-						if (lastEdit) {
-							lastEdit.id = newName;
-							lastEdit.fieldName = newName;
-						}
-					} else {
-						this.plugin.settings.createdAtFieldName = newName;
+					if (!proceed) return;
+				}
+				const ok = await new Promise<boolean>(resolve => {
+					new ConfirmModal(
+						this.app,
+						'Rename field',
+						`New tasks will stamp the ${label.toLowerCase()} timestamp under "${newName}" instead of "${currentName}". Existing files are not changed. Continue?`,
+						() => resolve(true),
+						'Rename',
+						() => resolve(false)
+					).open();
+				});
+				if (!ok) return;
+				if (kind === 'updatedAt') {
+					this.plugin.settings.updatedAtFieldName = newName;
+					const schema = this.plugin.settings?.defaultBoardConfig?.schema ?? [];
+					const lastEdit = schema.find((p: ColumnSchema) => p.type === 'lastEdit');
+					if (lastEdit) {
+						lastEdit.id = newName;
+						lastEdit.fieldName = newName;
 					}
-					await this.plugin.saveSettings();
-					new Notice(`"${currentName}" renamed to "${newName}" for new tasks`);
-					this.update();
-				})();
+				} else {
+					this.plugin.settings.createdAtFieldName = newName;
+				}
+				await this.plugin.saveSettings();
+				new Notice(`"${currentName}" renamed to "${newName}" for new tasks`);
+				this.display();
 			}
 		).open();
 	}
@@ -179,7 +178,7 @@ export class ColorCoderSettingTab extends PluginSettingTab {
 				onToggleHide: (prop) => {
 					prop.excluded = !prop.excluded;
 					void this.plugin.saveSettings();
-					this.update();
+					this.display();
 				},
 				onRemove: (prop) => {
 					this.plugin.settings.defaultBoardConfig.schema =
@@ -192,7 +191,7 @@ export class ColorCoderSettingTab extends PluginSettingTab {
 					];
 					void this.plugin.saveSettings();
 					void manager?.deletePropertyVaultWide(prop.id);
-					this.update();
+					this.display();
 				},
 				onAdd: () => {
 					const newProp: ColumnSchema = {
@@ -201,9 +200,9 @@ export class ColorCoderSettingTab extends PluginSettingTab {
 					};
 					this.plugin.settings.defaultBoardConfig.schema.push(newProp);
 					void this.plugin.saveSettings();
-					this.update();
+					this.display();
 				},
-				refresh: () => this.update(),
+				refresh: () => this.display(),
 				autoFields: {
 					createdAt: {
 						enabled: this.plugin.settings?.autoUpdateCreatedAt !== false,
@@ -281,13 +280,11 @@ const adoptedType: ColumnSchema['type'] =
 				this.app,
 				'Apply to ALL boards?',
 				`Override ${count} board${count === 1 ? '' : 's'} with these plugin defaults (schema, view, per-board settings and color rules)? Their current settings will be lost.`,
-				() => {
-					void (async () => {
-						const n = await this.plugin.manager?.applyDefaultsToAllBoards();
-						await this.plugin.saveSettings();
-						this.plugin.refreshAllBoards?.();
-						new Notice(`Applied to ${n ?? 0} board${n === 1 ? '' : 's'}`);
-					})();
+				async () => {
+					const n = await this.plugin.manager?.applyDefaultsToAllBoards();
+					await this.plugin.saveSettings();
+					this.plugin.refreshAllBoards?.();
+					new Notice(`Applied to ${n ?? 0} board${n === 1 ? '' : 's'}`);
 				},
 				'Apply',
 				undefined,
@@ -305,7 +302,7 @@ const adoptedType: ColumnSchema['type'] =
 			rules: settings?.colorRules ?? [],
 			properties: settings?.defaultBoardConfig?.schema ?? [],
 			onChange: () => this.plugin.saveSettings(),
-			refresh: () => this.update(),
+			refresh: () => this.display(),
 			seedDefaults: true,
 			description: 'Default color rules for NEW boards (existing boards keep their own rules). Cards are colored by the first matching rule (highest priority first). The built-in priority defaults below are the source of the Priority color coding — they are used until you edit, remove, or add your own rules.',
 		});

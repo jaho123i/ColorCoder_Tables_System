@@ -16,8 +16,8 @@ export class ErrorBoundary extends React.Component<Props, State> {
 		return { error };
 	}
 
-	componentDidCatch(_error: Error, _info: React.ErrorInfo): void {
-		// Error is displayed in the UI via getDerivedStateFromError
+	componentDidCatch(error: Error, info: React.ErrorInfo): void {
+		console.error('ColorCoder board render error:', error, info);
 	}
 
 	render(): React.ReactNode {

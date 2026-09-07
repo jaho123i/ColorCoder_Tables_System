@@ -1,6 +1,6 @@
-import { TFile, TFolder, App } from 'obsidian';
+import { TFile, TFolder } from 'obsidian';
 import { BoardConfig, DEFAULT_BOARD_CONFIG, ViewConfig, DEFAULT_VIEW, ColumnSchema } from '../types/index';
-import { TaskFileManager, FieldNames } from './task-file-manager';
+import { TaskFileManager, FieldNames, defaultFieldNames } from './task-file-manager';
 import { PluginSettings } from '../types/plugin-settings';
 import { TaskFileFrontmatter, TaskFileSchema } from '../types/task-schema';
 import { inferPropertyType } from './property-types';
@@ -43,14 +43,9 @@ export class ColorCoderManager {
 	private readonly taskFileManager: TaskFileManager;
 	private readonly settings: PluginSettings;
 
-	constructor(private app: App, private databaseFileName: string, settings?: PluginSettings) {
+	constructor(private app: any, private databaseFileName: string, settings?: PluginSettings) {
 		this.settings = settings ?? emptySettings();
 		this.taskFileManager = new TaskFileManager({ app, settings: this.settings });
-	}
-
-	/** Access to plugin settings for UI components that need to read/write them. */
-	getSettings(): PluginSettings {
-		return this.settings;
 	}
 
 	/** Resolved database file base name. An empty global setting means "use the
@@ -78,8 +73,8 @@ export class ColorCoderManager {
 		const folder = this.app.vault.getAbstractFileByPath(folderPath) as TFolder | null;
 		if (!folder || !folder.children) return null;
 		const board = folder.children.find(
-			(child): child is TFile => child instanceof TFile && child.extension === 'md' && this.isBoardFile(child)
-		);
+			(child: any) => child.extension === 'md' && this.isBoardFile(child)
+		) as TFile | undefined;
 		return board ?? null;
 	}
 
@@ -114,7 +109,7 @@ export class ColorCoderManager {
 			colorRules: (this.settings?.colorRules ?? []).map(r => ({ ...r })),
 		};
 		const content = serializeBoardConfig(config);
-		return this.app.vault.create(filePath, content);
+		return this.app.vault.create(filePath, content) as Promise<TFile>;
 	}
 
 	/** Rename the board's database file (Customize → General). The file name IS
@@ -129,28 +124,24 @@ export class ColorCoderManager {
 			const newPath = `${folder}/${name}.md`;
 			await this.app.vault.rename(file, newPath);
 			return this.app.vault.getFileByPath(newPath) ?? null;
-		} catch {
+		} catch (e) {
+			console.error('ColorCoder: renameBoardFile failed', e);
 			return null;
 		}
 	}
 
 	getAllBoards(): TFile[] {
 		const boards: TFile[] = [];
-		const isTFile = (obj: unknown): obj is TFile =>
-			obj !== null && typeof obj === 'object' && 'extension' in obj && (obj as Record<string, unknown>).extension === 'md' && 'path' in obj;
-		const isTFolder = (obj: unknown): obj is TFolder =>
-			obj !== null && typeof obj === 'object' && 'children' in obj && Array.isArray((obj as Record<string, unknown>).children);
-
 		const visit = (folder: TFolder) => {
 			for (const child of folder.children) {
-				if (isTFile(child)) {
-					if (this.isBoardFile(child)) boards.push(child);
-				} else if (isTFolder(child)) {
-					visit(child);
+				if ((child as TFile).extension === 'md' && this.isBoardFile(child as TFile)) {
+					boards.push(child as TFile);
+				} else if ((child as TFolder).children) {
+					visit(child as TFolder);
 				}
 			}
 		};
-		const root = this.app.vault.getRoot();
+		const root = this.app.vault.getRoot() as TFolder;
 		visit(root);
 		return boards;
 	}
@@ -178,9 +169,7 @@ export class ColorCoderManager {
 			result.data = result.data.filter(t => {
 				if (t._file === file.path) return false;
 				const f = this.app.vault.getFileByPath?.(t._file) ?? this.app.vault.getAbstractFileByPath?.(t._file);
-				const isTFile = (obj: unknown): obj is TFile =>
-					obj !== null && typeof obj === 'object' && 'extension' in obj && (obj as Record<string, unknown>).extension === 'md' && 'path' in obj;
-				return f && isTFile(f) ? !this.isBoardFile(f) : true;
+				return f && (f as TFile).extension === 'md' ? !this.isBoardFile(f as TFile) : true;
 			});
 			// Auto-adopt any newly detected task properties into the board schema
 			// so they get typed, appear in Quick Add, and persist.
@@ -194,6 +183,7 @@ export class ColorCoderManager {
 	 * get typed, appear in Quick Add, and persist. Mirrors the General-level
 	 * auto-adoption (Settings → Properties) but scoped to this board's tasks.
 	 * Properties the user explicitly removed (excluded) are never re-added.
+	 * Also adopts new values for existing select/multiselect properties.
 	 */
 	async autoAdoptProperties(file: TFile, tasks: TaskFileSchema[]): Promise<void> {
 		const config = await this.readConfig(file);
@@ -201,11 +191,46 @@ export class ColorCoderManager {
 		const excluded = new Set(config.schema.filter(p => p.excluded).map(p => p.id));
 		const detected = this.getAvailableProperties(tasks);
 		const fresh = detected.filter(id => !existing.has(id) && !excluded.has(id));
-		if (fresh.length === 0) return;
+		let changed = false;
+
+		// Add new properties
 		for (const id of fresh) {
 			config.schema.push({ id, name: id, type: 'text', visible: true });
+			changed = true;
 		}
-		await this.app.vault.modify(file, serializeBoardConfig(config));
+
+		// Adopt new values for existing select/multiselect properties
+		for (const prop of config.schema) {
+			if (prop.type === 'select' || prop.type === 'multiselect') {
+				const options = prop.options ?? [];
+				const have = new Set(options.map(o => o.value));
+				// Collect all distinct values for this property across tasks
+				const values = new Set<string>();
+				for (const task of tasks) {
+					const v = task[prop.id];
+					if (v === undefined || v === null || v === '') continue;
+					if (Array.isArray(v)) {
+						for (const item of v) values.add(String(item));
+					} else {
+						values.add(String(v));
+					}
+				}
+				for (const v of values) {
+					if (v.trim() !== '' && !have.has(v)) {
+						options.push({ value: v });
+						have.add(v);
+						changed = true;
+					}
+				}
+				if (options.length > 0) {
+					prop.options = options;
+				}
+			}
+		}
+
+		if (changed) {
+			await this.app.vault.modify(file, serializeBoardConfig(config));
+		}
 	}
 
 	/** Effective timestamp field names for a board. Boards are self-contained:
@@ -328,7 +353,8 @@ export class ColorCoderManager {
 			}
 			await this.app.vault.modify(boardFile, serializeBoardConfig(config));
 			return true;
-		} catch {
+		} catch (e) {
+			console.error('ColorCoder: renameTimestampField failed', e);
 			return false;
 		}
 	}
@@ -340,7 +366,8 @@ export class ColorCoderManager {
 			const content = serializeBoardConfig(updater(config));
 			await this.app.vault.modify(file, content);
 			return true;
-		} catch {
+		} catch (e) {
+			console.error('ColorCoder: failed to update board config', e);
 			return false;
 		}
 	}
@@ -348,14 +375,9 @@ export class ColorCoderManager {
 	private collectMarkdownFiles(folder: TFolder | null): TFile[] {
 		if (!folder) return [];
 		const files: TFile[] = [];
-		const isTFile = (obj: unknown): obj is TFile =>
-			obj !== null && typeof obj === 'object' && 'extension' in obj && (obj as Record<string, unknown>).extension === 'md' && 'path' in obj;
-		const isTFolder = (obj: unknown): obj is TFolder =>
-			obj !== null && typeof obj === 'object' && 'children' in obj && Array.isArray((obj as Record<string, unknown>).children);
-
 		for (const child of folder.children) {
-			if (isTFile(child)) files.push(child);
-			else if (isTFolder(child)) files.push(...this.collectMarkdownFiles(child));
+			if ((child as TFile).extension === 'md') files.push(child as TFile);
+			else if ((child as TFolder).children) files.push(...this.collectMarkdownFiles(child as TFolder));
 		}
 		return files;
 	}
@@ -392,9 +414,8 @@ export class ColorCoderManager {
 			string,
 			{ key: string; count: number; values: Set<string>; type: string }
 		>();
-		const configDir = this.app.vault.configDir;
 		const files = (this.app.vault.getMarkdownFiles?.() ?? []).filter(
-			(f: TFile) => !f.path.includes(configDir) && !this.isBoardFile(f)
+			(f: TFile) => !f.path.includes('/.obsidian/') && !this.isBoardFile(f)
 		);
 
 		const noteValue = (value: unknown): string => {
@@ -470,7 +491,8 @@ export class ColorCoderManager {
 			const content = serializeBoardConfig({ ...config, schema });
 			await this.app.vault.modify(file, content);
 			return true;
-		} catch {
+		} catch (e) {
+			console.error('ColorCoder: failed to update board schema', e);
 			return false;
 		}
 	}
@@ -485,7 +507,8 @@ export class ColorCoderManager {
 			const folder = boardFile.parent?.path ?? '';
 			await this.taskFileManager.deletePropertyValues(folder, propertyId);
 			return true;
-		} catch {
+		} catch (e) {
+			console.error('ColorCoder: failed to delete property', e);
 			return false;
 		}
 	}
@@ -495,7 +518,8 @@ export class ColorCoderManager {
 		try {
 			await this.taskFileManager.deletePropertyValues('', propertyId);
 			return true;
-		} catch {
+		} catch (e) {
+			console.error('ColorCoder: failed to delete property vault-wide', e);
 			return false;
 		}
 	}
@@ -551,7 +575,8 @@ export class ColorCoderManager {
 			const content = serializeBoardConfig({ ...config, views });
 			await this.app.vault.modify(file, content);
 			return true;
-		} catch {
+		} catch (e) {
+			console.error('ColorCoder: failed to update view config', e);
 			return false;
 		}
 	}
@@ -569,7 +594,7 @@ function emptySettings(): PluginSettings {
 function isEmptyValue(value: unknown): boolean {
 	if (value === undefined || value === null || value === '') return true;
 	if (Array.isArray(value)) return value.length === 0;
-	if (typeof value === 'object') return Object.keys(value).length === 0;
+	if (typeof value === 'object') return Object.keys(value as object).length === 0;
 	return false;
 }
 
@@ -597,7 +622,7 @@ export function serializeBoardConfig(config: BoardConfig): string {
 	return lines.join('\n');
 }
 
-export async function deserializeBoardConfig(vault: { cachedRead: (file: TFile) => Promise<string> }, file: TFile): Promise<BoardConfig> {
+export async function deserializeBoardConfig(vault: any, file: TFile): Promise<BoardConfig> {
 	return Promise.resolve(vault.cachedRead(file)).then((content: string) => {
 		const match = content.match(/^---\n([\s\S]*?)\n---/);
 		if (!match) return DEFAULT_BOARD_CONFIG;
