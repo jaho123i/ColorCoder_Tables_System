@@ -68,6 +68,7 @@ export class NotionImportModal extends Modal {
 					}
 					// Preserve every Notion property as-is (schema-driven import).
 					const { id, createdAt, updatedAt, title, ...props } = task.frontmatter;
+void id; void createdAt; void updatedAt; void title;
 					const result = await this.manager.createTask(destPath, {
 						title: task.title,
 						...props,

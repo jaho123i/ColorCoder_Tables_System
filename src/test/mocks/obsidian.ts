@@ -55,10 +55,10 @@ export interface TFolder {
 }
 
 export class Notice {
-	constructor(message: string) {}
+	constructor(_message: string) {}
 }
 
-export function setIcon(element: HTMLElement, icon: string): void {
+export function setIcon(_element: HTMLElement, _icon: string): void {
 	// no-op in tests; icons are decorative
 }
 
@@ -66,12 +66,12 @@ export class Plugin {
 	app: App;
 	manifest: any;
 	async loadData(): Promise<any> { return {}; }
-	async saveData(data: any): Promise<void> {}
-	registerView(type: string, factory: (leaf: WorkspaceLeaf) => View): void {}
-	addRibbonIcon(icon: string, title: string, callback: () => void): void {}
-	addCommand(command: Command): void {}
-	registerEvent(eventRef: EventRef): void {}
-	addSettingTab(settingTab: any): void {}
+	async saveData(_data: any): Promise<void> {}
+	registerView(_type: string, _factory: (leaf: WorkspaceLeaf) => View): void {}
+	addRibbonIcon(_icon: string, _title: string, _callback: () => void): void {}
+	addCommand(_command: Command): void {}
+	registerEvent(_eventRef: EventRef): void {}
+	addSettingTab(_settingTab: any): void {}
 	onunload(): void {}
 }
 
@@ -94,8 +94,8 @@ export class SettingTab {
 
 export class Modal {
 	app: App;
-	constructor(app: App) {
-		this.app = app;
+	constructor(_app: App) {
+		this.app = _app;
 	}
 	open(): void {}
 	close(): void {}

@@ -1,6 +1,6 @@
 import { TFile, TFolder } from 'obsidian';
 import { BoardConfig, DEFAULT_BOARD_CONFIG, ViewConfig, DEFAULT_VIEW, ColumnSchema } from '../types/index';
-import { TaskFileManager, FieldNames, defaultFieldNames } from './task-file-manager';
+import { TaskFileManager, FieldNames } from './task-file-manager';
 import { PluginSettings } from '../types/plugin-settings';
 import { TaskFileFrontmatter, TaskFileSchema } from '../types/task-schema';
 import { inferPropertyType } from './property-types';

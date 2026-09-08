@@ -32,15 +32,6 @@ export interface BoardData {
 	colorFor: (task: TaskFileSchema) => ColorOutput;
 }
 
-function compareGroups(direction: 'asc' | 'desc') {
-	return (a: { key: string; label: string }, b: { key: string; label: string }): number => {
-		if (a.key.startsWith('__ungrouped__')) return 1;
-		if (b.key.startsWith('__ungrouped__')) return -1;
-		const cmp = a.label.localeCompare(b.label);
-		return direction === 'desc' ? -cmp : cmp;
-	};
-}
-
 /** Legacy canonical keys stored by older boards (status/priority/…) that are
  *  no longer real properties. When a board still references one, fall back to
  *  a detected property instead of grouping by a field that no longer exists. */

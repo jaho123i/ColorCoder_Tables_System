@@ -1023,16 +1023,6 @@ function contrastColor(hex: string): string {
 	return lum > 150 ? '#212121' : '#FFFFFF';
 }
 
-/** Tiny hex interpolation used for the gradient preview swatch. */
-function lerpHex(a: string, b: string, t: number): string {
-	const pa = parseInt(a.slice(1), 16);
-	const pb = parseInt(b.slice(1), 16);
-	const r = Math.round(((pa >> 16) & 0xff) + (((pb >> 16) & 0xff) - ((pa >> 16) & 0xff)) * t);
-	const g = Math.round(((pa >> 8) & 0xff) + (((pb >> 8) & 0xff) - ((pa >> 8) & 0xff)) * t);
-	const bl = Math.round((pa & 0xff) + ((pb & 0xff) - (pa & 0xff)) * t);
-	return `#${((1 << 24) | (r << 16) | (g << 8) | bl).toString(16).slice(1).toUpperCase()}`;
-}
-
 /* ──────────────────────────────────────────────────────────────────────
  * Shared tab-level renderers (Settings → Color Rules, Customize → Color
  * Rules) so both surfaces use the exact same code.

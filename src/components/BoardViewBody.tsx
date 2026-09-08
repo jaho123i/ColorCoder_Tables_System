@@ -27,8 +27,11 @@ export default ({ columns, swimlanes, colorFor, dnd, onCardClick, onBodyPreview,
 	const scrollFrameRef = React.useRef<number | null>(null);
 	// Store mouse position for the animation loop (avoids stale event objects).
 	const mousePosRef = React.useRef<{ y: number } | null>(null);
+	// Track if we're currently dragging to enable global mouse tracking.
+	const isDraggingRef = React.useRef(false);
 
 	// Auto-scroll animation loop: runs at ~60fps while dragging near edges.
+	// Uses easing for smoother scrolling with ease-in at start and ease-out at end.
 	const scrollLoop = React.useCallback(() => {
 		const container = mainScrollRef.current;
 		const pos = mousePosRef.current;
@@ -37,21 +40,60 @@ export default ({ columns, swimlanes, colorFor, dnd, onCardClick, onBodyPreview,
 			return;
 		}
 		const rect = container.getBoundingClientRect();
-		const scrollThreshold = 50;
-		const scrollSpeed = 8;
+		const scrollThreshold = 80; // Larger threshold for earlier scroll start
+		const maxScrollSpeed = 15; // Max pixels per frame
 		const distanceFromTop = pos.y - rect.top;
 		const distanceFromBottom = rect.bottom - pos.y;
 
+		let scrollAmount = 0;
 		if (distanceFromTop < scrollThreshold && container.scrollTop > 0) {
-			container.scrollTop -= scrollSpeed;
-			scrollFrameRef.current = requestAnimationFrame(scrollLoop);
+			// Ease in/out: slow at edge, fast in middle, slow at end
+			const progress = 1 - distanceFromTop / scrollThreshold;
+			// Smoothstep for ease-in-out: 3p^2 - 2p^3
+			const eased = progress * progress * (3 - 2 * progress);
+			scrollAmount = -maxScrollSpeed * eased;
 		} else if (distanceFromBottom < scrollThreshold && container.scrollTop + container.clientHeight < container.scrollHeight) {
-			container.scrollTop += scrollSpeed;
+			const progress = 1 - distanceFromBottom / scrollThreshold;
+			const eased = progress * progress * (3 - 2 * progress);
+			scrollAmount = maxScrollSpeed * eased;
+		}
+
+		if (scrollAmount !== 0) {
+			container.scrollTop += scrollAmount;
 			scrollFrameRef.current = requestAnimationFrame(scrollLoop);
 		} else {
 			scrollFrameRef.current = null;
 		}
 	}, []);
+
+	// Global drag over handler: tracks cursor position even outside the container
+	// so auto-scroll continues when dragging near edges and moving out of bounds.
+	// Uses document.dragover which fires during drag operations (unlike mousemove).
+	const handleGlobalDragOver = React.useCallback((e: DragEvent) => {
+		if (isDraggingRef.current) {
+			mousePosRef.current = { y: e.clientY };
+			if (!scrollFrameRef.current) {
+				scrollFrameRef.current = requestAnimationFrame(scrollLoop);
+			}
+		}
+	}, [scrollLoop]);
+
+	// Global drag end handler: cleans up tracking when drag ends anywhere.
+	const handleGlobalDragEnd = React.useCallback(() => {
+		isDraggingRef.current = false;
+		mousePosRef.current = null;
+		if (scrollFrameRef.current) {
+			cancelAnimationFrame(scrollFrameRef.current);
+			scrollFrameRef.current = null;
+		}
+	}, []);
+
+	// Set up global listeners when drag starts.
+	const handleDragStart = React.useCallback(() => {
+		isDraggingRef.current = true;
+		document.addEventListener('dragover', handleGlobalDragOver);
+		document.addEventListener('dragend', handleGlobalDragEnd);
+	}, [handleGlobalDragOver, handleGlobalDragEnd]);
 
 	const handleDragOver = React.useCallback((e: React.DragEvent) => {
 		// Don't preventDefault on the main container - allows native scroll during drag
@@ -83,8 +125,10 @@ export default ({ columns, swimlanes, colorFor, dnd, onCardClick, onBodyPreview,
 	React.useEffect(() => {
 		return () => {
 			if (scrollFrameRef.current) cancelAnimationFrame(scrollFrameRef.current);
+			document.removeEventListener('dragover', handleGlobalDragOver);
+			document.removeEventListener('dragend', handleGlobalDragEnd);
 		};
-	}, []);
+	}, [handleGlobalDragOver, handleGlobalDragEnd]);
 
 	if (!hasSwimlanes && columns.length === 0) {
 		return <div className="board-empty">No tasks to display</div>;
@@ -98,6 +142,7 @@ export default ({ columns, swimlanes, colorFor, dnd, onCardClick, onBodyPreview,
 				onDragOver={handleDragOver}
 				onDragLeave={handleDragLeave}
 				onDropCapture={handleDropCapture}
+				onDragStart={handleDragStart}
 			>
 				{swimlanes.map(lane => (
 					<BoardSwimlane
@@ -124,7 +169,14 @@ export default ({ columns, swimlanes, colorFor, dnd, onCardClick, onBodyPreview,
 	}
 
 	return (
-		<div className="board-columns">
+		<div
+			className="board-columns"
+			ref={mainScrollRef}
+			onDragOver={handleDragOver}
+			onDragLeave={handleDragLeave}
+			onDropCapture={handleDropCapture}
+			onDragStart={handleDragStart}
+		>
 			{columns.map(column => (
 				<BoardColumn
 					key={column.id}

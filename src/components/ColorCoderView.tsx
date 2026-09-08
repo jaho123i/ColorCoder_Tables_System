@@ -321,11 +321,6 @@ export class ColorCoderView extends View {
 		const colorGroupPanels = config.colorGroupPanels ?? false;
 		const cardFontSize = config.cardFontSize ?? 14;
 		const compactMode = config.compactMode ?? this.plugin?.settings?.compactMode ?? false;
-		const boardName =
-			view.name ??
-			this.boardFile?.basename.replace(/\.md$/i, '') ??
-			'Board';
-
 		this.root.render(
 			React.createElement(
 				ErrorBoundary,
