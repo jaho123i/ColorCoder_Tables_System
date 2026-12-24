@@ -3,7 +3,6 @@ import {
   computeColor,
   applyColorRules,
   ColorCodingEngineImpl,
-  DEFAULT_COLOR_RULES,
 } from '../core/color-coding';
 import { TaskFileSchema } from '../types/task-schema';
 import { FilterOperator, ColorRule } from '../types/index';
@@ -90,13 +89,14 @@ describe('ColorCodingEngine', () => {
   });
 
   describe('computeColor', () => {
-    it('uses default rules when no custom rules provided', () => {
+    it('returns default gray when no custom rules provided', () => {
       const task = createTask({ Priority: 'high' });
       const color = computeColor(task, []);
 
-      expect(color.bgColor).toBe('#FF5252');
+      // Should return default gray color when no rules provided (no more hardcoded defaults)
+      expect(color.bgColor).toBe('#9E9E9E');
       expect(color.textColor).toBe('#FFFFFF');
-      expect(color.borderColor).toBe('#FF5252');
+      expect(color.borderColor).toBe('#9E9E9E');
     });
 
     it('uses custom rules when provided', () => {
@@ -208,15 +208,6 @@ describe('ColorCodingEngine', () => {
       const mid = applyColorRules(createTask({ Priority: 'medium' }), [rule]);
       expect(mid.bgColor).toBe('#000000');
       expect(mid.textColor).toBe('#808080');
-    });
-  });
-
-  describe('DEFAULT_COLOR_RULES', () => {
-    it('contains expected rules', () => {
-      expect(DEFAULT_COLOR_RULES.length).toBeGreaterThan(0);
-      expect(DEFAULT_COLOR_RULES.some(r => r.id === 'priority-high')).toBe(true);
-      expect(DEFAULT_COLOR_RULES.some(r => r.id === 'priority-medium')).toBe(true);
-      expect(DEFAULT_COLOR_RULES.some(r => r.id === 'priority-low')).toBe(true);
     });
   });
 });

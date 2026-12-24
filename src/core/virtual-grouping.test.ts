@@ -63,8 +63,8 @@ describe('VirtualGroupingEngine', () => {
 			const tasks = [
 				createTask({ id: '1', projectId: 'proj-a' }),
 				createTask({ id: '2', projectId: '' }),
-				createTask({ id: '3', projectId: null as any }),
-				createTask({ id: '4', projectId: undefined as any }),
+				createTask({ id: '3', projectId: null }),
+				createTask({ id: '4', projectId: undefined }),
 			];
 
 			const groups = groupByField(tasks, 'projectId');
@@ -113,10 +113,10 @@ describe('VirtualGroupingEngine', () => {
 
 			expect(groups.length).toBe(2);
 			expect(groups[0]).toMatchObject({
-				key: expect.any(String),
-				label: expect.any(String),
-				tasks: expect.any(Array),
-				count: expect.any(Number),
+				key: expect.any(String) as unknown,
+				label: expect.any(String) as unknown,
+				tasks: expect.any(Array) as unknown,
+				count: expect.any(Number) as unknown,
 				collapsed: false,
 			});
 		});

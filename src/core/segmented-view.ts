@@ -1,5 +1,6 @@
 import { TaskFileSchema } from '../types/task-schema';
 import { SegmentConfig } from '../types/index';
+import { valueToString } from './value-utils';
 
 export interface SegmentedBoard {
   segments: SegmentResult[];
@@ -30,7 +31,7 @@ function matchesSegmentValue(value: unknown, segmentValues: string[]): boolean {
            segmentValues.includes(undefined as unknown as string);
   }
   
-  const strValue = String(value);
+  const strValue = valueToString(value);
   return segmentValues.includes(strValue);
 }
 

@@ -1,4 +1,9 @@
 import { ColumnType } from '../types/index';
+import { valueToString } from './value-utils';
+
+export function normalizeOptionValue(value: string): string {
+	return value.trim().toLowerCase();
+}
 
 /**
  * Property type system that mirrors Obsidian's native Properties types.
@@ -26,18 +31,6 @@ export const COLUMN_TYPE_OPTIONS: { value: ColumnType; label: string }[] = [
 	{ value: 'select', label: 'Selection (single)' },
 	{ value: 'reference', label: 'Reference (file link)' },
 ];
-
-/** Types that hold a single scalar value (not an array). */
-const SCALAR_TYPES = new Set<ColumnType>(['text', 'number', 'checkbox', 'date', 'datetime', 'select', 'reference']);
-
-export function isScalarType(type: ColumnType): boolean {
-	return SCALAR_TYPES.has(type);
-}
-
-/** Types that hold multiple values (arrays). */
-export function isListType(type: ColumnType): boolean {
-	return type === 'multiselect';
-}
 
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DATETIME_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?/;
@@ -71,23 +64,23 @@ export function normalizePropertyValue(value: unknown, type: ColumnType): unknow
 	switch (type) {
 		case 'checkbox': {
 			if (typeof value === 'boolean') return value;
-			const s = String(value).trim().toLowerCase();
+			const s = valueToString(value).trim().toLowerCase();
 			return s === 'true' || s === 'yes' || s === '1';
 		}
 		case 'number': {
 			if (typeof value === 'number') return value;
-			const n = Number(String(value).trim());
+			const n = Number(valueToString(value).trim());
 			return isNaN(n) ? value : n;
 		}
 		case 'date': {
-			const s = String(value).trim();
+			const s = valueToString(value).trim();
 			if (DATE_ONLY_RE.test(s)) return s;
 			// Strip any time component so a datetime collapses to a date.
 			const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
 			return m ? m[1] : value;
 		}
 		case 'datetime': {
-			const s = String(value).trim();
+			const s = valueToString(value).trim();
 			if (DATETIME_RE.test(s)) return s.replace(' ', 'T');
 			if (DATE_ONLY_RE.test(s)) return `${s}T00:00:00`;
 			return value;

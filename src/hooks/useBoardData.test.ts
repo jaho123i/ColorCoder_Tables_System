@@ -111,6 +111,51 @@ describe('Board data helpers', () => {
 		expect(todo.tasks.map(t => t._file)).toEqual(['c.md', 'a.md', 'b.md']);
 	});
 
+	it('keeps legacy column-id-keyed boardTaskOrder entries on non-swimlane boards', () => {
+		const tasks = [
+			createTask({ _file: 'a.md', status: 'todo' }),
+			createTask({ _file: 'b.md', status: 'todo' }),
+			createTask({ _file: 'c.md', status: 'todo' }),
+			createTask({ _file: 'd.md', status: 'done' }),
+		];
+
+		const columns = buildColumns(
+			tasks,
+			{
+				...baseView,
+				boardTaskOrder: {
+					'status:todo': ['b.md', 'a.md', 'c.md'],
+					'status:done': ['d.md'],
+				},
+			},
+			undefined,
+			[],
+			undefined,
+			PROPS
+		);
+		expect(columns.find(c => c.title === 'todo')?.tasks.map(t => t._file)).toEqual(['b.md', 'a.md', 'c.md']);
+		expect(columns.find(c => c.title === 'done')?.tasks.map(t => t._file)).toEqual(['d.md']);
+	});
+
+	it('ignores malformed boardTaskOrder values without crashing', () => {
+		const tasks = [
+			createTask({ _file: 'a.md', status: 'todo' }),
+			createTask({ _file: 'b.md', status: 'todo' }),
+		];
+		const columns = buildColumns(
+			tasks,
+			{
+				...baseView,
+				boardTaskOrder: { 'status:todo': null } as unknown as Record<string, string[]>,
+			},
+			undefined,
+			[],
+			undefined,
+			PROPS
+		);
+		expect(columns.find(c => c.title === 'todo')?.tasks.map(t => t._file)).toEqual(['a.md', 'b.md']);
+	});
+
 	it('appends tasks not listed in boardTaskOrder after ordered ones', () => {
 		const tasks = [
 			createTask({ _file: 'a.md', status: 'todo' }),

@@ -1,5 +1,7 @@
 import { TaskFileSchema } from '../types/task-schema';
-import { ColorRule, FilterOperator, GradientValueConfig } from '../types/index';
+import { ColorRule, FilterOperator, GradientValueConfig, ColumnSchema } from '../types/index';
+import { valueToString } from './value-utils';
+import { normalizeOptionValue } from './property-types';
 
 export interface ColorOutput {
   bgColor: string;
@@ -23,7 +25,7 @@ function evaluateCondition(value: unknown, operator: FilterOperator, conditionVa
     return operator === 'is_empty' || operator === 'is_not';
   }
 
-  const strValue = String(value).toLowerCase();
+  const strValue = valueToString(value).toLowerCase();
   const condition = conditionValue.toLowerCase();
 
   switch (operator) {
@@ -60,75 +62,83 @@ function evaluateCondition(value: unknown, operator: FilterOperator, conditionVa
   }
 }
 
-export const DEFAULT_COLOR_RULES: ColorRule[] = [
-  // Priority-based coloring — matches the user's own `Priority` property
-  // (getFieldValue matches case-insensitively, so `priority` works too).
-  {
-    id: 'priority-high',
-    name: 'High Priority',
-    columnId: 'Priority',
-    operator: 'is',
-    value: 'high',
-    backgroundColor: '#FF5252',
-    textColor: '#FFFFFF',
-    priority: 3,
-  },
-  {
-    id: 'priority-medium',
-    name: 'Medium Priority',
-    columnId: 'Priority',
-    operator: 'is',
-    value: 'medium',
-    backgroundColor: '#FFB74D',
-    textColor: '#212121',
-    priority: 2,
-  },
-  {
-    id: 'priority-low',
-    name: 'Low Priority',
-    columnId: 'Priority',
-    operator: 'is',
-    value: 'low',
-    backgroundColor: '#81C784',
-    textColor: '#212121',
-    priority: 1,
-  },
-  {
-    id: 'priority-none',
-    name: 'No Priority',
-    columnId: 'Priority',
-    operator: 'is',
-    value: '',
-    backgroundColor: '#9E9E9E',
-    textColor: '#FFFFFF',
-    priority: 0,
-  },
-  // Time-based coloring — matches the user's own `Due Date` property.
-  {
-    id: 'time-overdue',
-    name: 'Overdue',
-    columnId: 'Due Date',
-    operator: 'is_not_empty',
-    value: '',
-    backgroundColor: '#F44336',
-    textColor: '#FFFFFF',
-    priority: 5,
-  },
-  {
-    id: 'time-today',
-    name: 'Due Today',
-    columnId: 'Due Date',
-    operator: 'is_not_empty',
-    value: '',
-    backgroundColor: '#FF9800',
-    textColor: '#212121',
-    priority: 4,
-  },
-];
+/**
+ * Generate dynamic default color rules based on properties found in files.
+ * Returns 1 condition rule and 1 gradient rule based on:
+ * - Property with only 2 values → condition rule
+ * - Property with "prio" in name → gradient rule
+ * - If multiple properties exist, condition and gradient use DIFFERENT properties
+ */
+export function generateDefaultColorRules(properties: ColumnSchema[]): ColorRule[] {
+  const rules: ColorRule[] = [];
+  
+  // Get all select/multiselect properties with options
+  const selectProps = properties.filter(p => 
+    (p.type === 'select' || p.type === 'multiselect') && 
+    p.options && 
+    p.options.length > 0
+  );
+  
+  if (selectProps.length === 0) return rules;
+  
+  // Find property with only 2 values (for condition rule)
+  const twoValueProp = selectProps.find(p => p.options!.length === 2);
+  
+  // Find property with "prio" in name (for gradient rule)
+  const prioProp = selectProps.find(p => 
+    p.id.toLowerCase().includes('prio') || 
+    p.name.toLowerCase().includes('prio')
+  );
+  
+  // Pick condition property (prefer 2-value, then any)
+  const conditionProp = twoValueProp || selectProps[0];
+  
+  // Pick gradient property (prefer prio, then any DIFFERENT from condition)
+  const gradientProp = prioProp || selectProps.find(p => p.id !== conditionProp.id) || selectProps[0];
+  
+  // Create condition rule (priority 10 - higher than defaults)
+  if (conditionProp) {
+    const values = conditionProp.options!.map(o => o.value);
+    rules.push({
+      id: `condition-${conditionProp.id}`,
+      name: `${conditionProp.name}: ${values[0]}`,
+      kind: 'condition',
+      columnId: conditionProp.id,
+      operator: 'is',
+      value: values[0],
+      backgroundColor: '#FF5252',
+      textColor: '#FFFFFF',
+      priority: 10,
+    });
+  }
+  
+  // Create gradient rule (priority 9 - lower than condition)
+  const gradientValues = gradientProp.options!.map(o => o.value);
+  if (gradientValues.length > 1) {
+    rules.push({
+      id: `gradient-${gradientProp.id}`,
+      name: `${gradientProp.name} gradient`,
+      kind: 'gradient',
+      columnId: gradientProp.id,
+      operator: 'is',
+      value: '',
+      backgroundColor: '#9E9E9E',
+      textColor: '#FFFFFF',
+      priority: 9,
+      gradientValues: gradientValues.map(v => ({ value: v, auto: true, autoText: true })),
+      gradientStart: '#4CAF50',
+      gradientEnd: '#F44336',
+      gradientTextStart: '#FFFFFF',
+      gradientTextEnd: '#FFFFFF',
+    });
+  }
+  
+  return rules;
+}
 
 export function computeColor(task: TaskFileSchema, colorRules: ColorRule[]): ColorOutput {
-  // If no custom rules provided, use defaults
-  const rulesToUse = colorRules.length > 0 ? colorRules : DEFAULT_COLOR_RULES;
+  // If no custom rules provided, return default gray (no hardcoded rules)
+  const rulesToUse = colorRules.length > 0 ? colorRules : [];
   return applyColorRules(task, rulesToUse);
 }
 
@@ -226,14 +236,106 @@ function applyGradientRule(task: TaskFileSchema, rule: ColorRule): ColorOutput |
   const values = rule.gradientValues ?? [];
   if (values.length === 0) return null;
   const fieldValue = getFieldValue(task, rule.columnId);
-  if (fieldValue === null || fieldValue === undefined || fieldValue === '') return null;
-  const str = String(fieldValue).toLowerCase();
-  const idx = values.findIndex(v => String(v.value).toLowerCase() === str);
+  if (fieldValue === null || fieldValue === undefined) return null;
+  const str = valueToString(fieldValue);
+  if (str.trim() === '') return null;
+  const idx = values.findIndex(v => sameGradientValue(v.value, str));
   if (idx === -1) return null;
 
   const bgColor = gradientColorAt(rule, values, idx, 'color', 'auto');
   const textColor = gradientColorAt(rule, values, idx, 'textColor', 'autoText');
   return { bgColor, textColor, borderColor: bgColor };
+}
+
+/** Case-insensitive value comparison, matching the rule matching logic. */
+function sameGradientValue(a: string, b: string): boolean {
+	return normalizeOptionValue(String(a)) === normalizeOptionValue(String(b));
+}
+
+export function renamePropertyInColorRules(rules: ColorRule[], oldId: string, newId: string): ColorRule[] {
+	if (!oldId || oldId === newId) return rules;
+	return rules.map(rule => (rule.columnId === oldId ? { ...rule, columnId: newId } : rule));
+}
+
+export function getUnassignedGradientValues(rule: ColorRule, properties?: ColumnSchema[], existingValues: string[] = []): string[] {
+	const prop = properties?.find(p => p.id === rule.columnId);
+	const used = rule.gradientValues ?? [];
+	const candidates: string[] = [];
+	const seen = new Set<string>();
+	const addCandidate = (raw: string) => {
+		const value = raw.trim();
+		if (!value) return;
+		const key = normalizeOptionValue(value);
+		if (seen.has(key)) return;
+		seen.add(key);
+		candidates.push(value);
+	};
+	for (const option of prop?.options ?? []) addCandidate(option.value);
+	for (const value of existingValues) addCandidate(value);
+	return candidates.filter(v => !used.some(g => sameGradientValue(g.value, v)));
+}
+
+/** Effective bg/text colors of every stop of a gradient rule. */
+function gradientStopColors(rule: ColorRule, values: GradientValueConfig[]): { bg: string[]; text: string[] } {
+	const bg: string[] = [];
+	const text: string[] = [];
+	for (let i = 0; i < values.length; i++) {
+		bg.push(gradientColorAt(rule, values, i, 'color', 'auto'));
+		text.push(gradientColorAt(rule, values, i, 'textColor', 'autoText'));
+	}
+	return { bg, text };
+}
+
+/**
+ * Remove a property value from every Gradient rule targeting that property.
+ * Rules that do not contain the value are untouched. A rule with 3 or more
+ * values shrinks by one and keeps the exact pre-removal effective bg/text
+ * colors of the remaining values (stops whose color would drift are locked
+ * to their pre-removal color). A rule with exactly 2 values becomes an
+ * equivalent Condition rule on the single remaining value.
+ */
+export function removePropertyValue(rules: ColorRule[], propertyId: string, value: string): ColorRule[] {
+	const result: ColorRule[] = [];
+	for (const rule of rules) {
+		if (rule.kind !== 'gradient' || rule.columnId.toLowerCase() !== propertyId.toLowerCase()) {
+			result.push(rule);
+			continue;
+		}
+		const values = rule.gradientValues ?? [];
+		const idx = values.findIndex(v => sameGradientValue(v.value, value));
+		if (idx === -1) {
+			result.push(rule);
+			continue;
+		}
+		if (values.length <= 1) continue;
+		const { bg, text } = gradientStopColors(rule, values);
+		if (values.length === 2) {
+			const keep = idx === 0 ? 1 : 0;
+			result.push({
+				id: rule.id,
+				name: rule.name,
+				kind: 'condition',
+				columnId: rule.columnId,
+				operator: 'is',
+				value: values[keep].value,
+				backgroundColor: bg[keep],
+				textColor: text[keep],
+				priority: rule.priority,
+			});
+			continue;
+		}
+		const newValues = values.filter((_, i) => i !== idx);
+		const newRule: ColorRule = { ...rule, gradientValues: newValues };
+		const newEntries: GradientValueConfig[] = newValues.map((cfg, j) => {
+			const k = j < idx ? j : j + 1;
+			const postBg = gradientColorAt(newRule, newValues, j, 'color', 'auto');
+			const postText = gradientColorAt(newRule, newValues, j, 'textColor', 'autoText');
+			if (postBg === bg[k] && postText === text[k]) return cfg;
+			return { ...cfg, auto: false, color: bg[k], autoText: false, textColor: text[k] };
+		});
+		result.push({ ...newRule, gradientValues: newEntries });
+	}
+	return result;
 }
 
 /**
@@ -242,14 +344,14 @@ function applyGradientRule(task: TaskFileSchema, rule: ColorRule): ColorOutput |
  * untinted. Uses the same matching/interpolation as card coloring.
  */
 export function computeGroupColor(fieldId: string, value: string, colorRules: ColorRule[]): ColorOutput | null {
-  const rulesToUse = colorRules.length > 0 ? colorRules : DEFAULT_COLOR_RULES;
+  const rulesToUse = colorRules.length > 0 ? colorRules : [];
   const sortedRules = [...rulesToUse].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
   for (const rule of sortedRules) {
     if (rule.kind === 'gradient') {
       if (rule.columnId.toLowerCase() !== fieldId.toLowerCase()) continue;
       const values = rule.gradientValues ?? [];
       if (values.length === 0) continue;
-      const idx = values.findIndex(v => String(v.value).toLowerCase() === value.toLowerCase());
+      const idx = values.findIndex(v => sameGradientValue(v.value, value));
       if (idx === -1) continue;
       const bgColor = gradientColorAt(rule, values, idx, 'color', 'auto');
       const textColor = gradientColorAt(rule, values, idx, 'textColor', 'autoText');

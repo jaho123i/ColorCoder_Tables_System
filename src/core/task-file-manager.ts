@@ -1,47 +1,8 @@
-import { App, TFile, TFolder, Vault } from 'obsidian';
+import { App, parseYaml, stringifyYaml, TFile, TFolder, Vault } from 'obsidian';
 import { TaskFileSchema, TaskFileFrontmatter } from '../types/task-schema';
 import { InlineFieldMeta } from '../types/index';
 import { PluginSettings } from '../types/plugin-settings';
-
-interface ObsidianFile {
-	path: string;
-	name: string;
-	extension: string;
-	parent: ObsidianFolder | null;
-}
-
-interface ObsidianFolder {
-	path: string;
-	name: string;
-	parent: ObsidianFolder | null;
-	children: (ObsidianFile | ObsidianFolder)[];
-}
-
-function isFile(file: unknown): file is ObsidianFile {
-	return (
-		typeof file === 'object' &&
-		file !== null &&
-		'extension' in file &&
-		typeof (file as Record<string, unknown>).extension === 'string'
-	);
-}
-
-function isFolder(folder: unknown): folder is ObsidianFolder {
-	return (
-		typeof folder === 'object' &&
-		folder !== null &&
-		'children' in folder &&
-		Array.isArray((folder as Record<string, unknown>).children)
-	);
-}
-
-function toTFile(file: ObsidianFile): TFile {
-	return file as unknown as TFile;
-}
-
-function toTFolder(folder: ObsidianFolder): TFolder {
-	return folder as unknown as TFolder;
-}
+import { valueToString } from './value-utils';
 
 export interface Result<T, E = Error> {
 	success: boolean;
@@ -78,21 +39,54 @@ const SYSTEM_KEYS = new Set([
 	'id', 'title', 'createdAt', 'updatedAt',
 ]);
 
+function extractFrontmatterBlock(content: string): { yaml: string; body: string } | null {
+	const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)/);
+	if (!match) return null;
+	return { yaml: match[1], body: match[2] };
+}
+
+function formatDateValue(value: Date): string {
+	const iso = value.toISOString();
+	return iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : iso;
+}
+
+function coerceParsedValue(value: unknown, type?: string): unknown {
+	if (Array.isArray(value)) {
+		return value.map(item => coerceParsedValue(item, type));
+	}
+	if (value instanceof Date) {
+		return formatDateValue(value);
+	}
+	if (type === 'number') {
+		if (typeof value === 'string') {
+			const trimmed = value.trim();
+			const num = Number(trimmed);
+			if (trimmed !== '' && !isNaN(num) && String(num) === trimmed) return num;
+		}
+		return value;
+	}
+	if (typeof value === 'number') {
+		return String(value);
+	}
+	return value;
+}
+
 function parseFrontmatter(content: string, typeMap?: Record<string, string>): Result<TaskFileFrontmatter> {
 	try {
-		const frontmatterMatch = content.match(/^---\n([\s\S]*?)\n---/);
-		if (!frontmatterMatch) {
+		const block = extractFrontmatterBlock(content);
+		if (!block) {
 			return { success: false, error: new Error('No frontmatter found') };
 		}
-		const yamlContent = frontmatterMatch[1];
+		const parsed: unknown = block.yaml.trim() === '' ? {} : (parseYaml(block.yaml) as unknown);
+		if (parsed === null || parsed === undefined) {
+			return { success: true, data: {} as TaskFileFrontmatter };
+		}
+		if (typeof parsed !== 'object' || Array.isArray(parsed)) {
+			return { success: false, error: new Error('Invalid frontmatter') };
+		}
 		const frontmatter: Record<string, unknown> = {};
-		for (const line of yamlContent.split('\n')) {
-			const colonIndex = line.indexOf(':');
-			if (colonIndex > 0) {
-				const key = line.slice(0, colonIndex).trim();
-				const value = line.slice(colonIndex + 1).trim();
-				frontmatter[key] = parseYamlValue(value, typeMap?.[key]);
-			}
+		for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+			frontmatter[key] = coerceParsedValue(value, typeMap?.[key]);
 		}
 		return { success: true, data: frontmatter as TaskFileFrontmatter };
 	} catch (error) {
@@ -151,102 +145,14 @@ function parseInlineFields(body: string): { values: Record<string, unknown>; met
 	return { values, meta };
 }
 
-/**
- * Parse a single YAML scalar. When a property type is known and is not
- * `number`, numeric-looking strings are preserved as strings — otherwise a
- * date like `2026-08-03` or a select option like `2026` would be coerced to a
- * number and break grouping/rendering.
- */
-function parseYamlValue(value: string, type?: string): unknown {
-	const trimmed = value.trim();
-	if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
-		return trimmed.slice(1, -1);
-	}
-	if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
-		return trimmed.slice(1, -1);
-	}
-	if (trimmed === 'true') return true;
-	if (trimmed === 'false') return false;
-	if (trimmed === 'null' || trimmed === '~') return null;
-	// Only coerce to a number when the round-trip is lossless, so values like
-	// "06.2026" stay strings instead of becoming 6.2026.
-	if (type !== 'number') {
-		if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
-			return trimmed.slice(1, -1).split(',').map(v => parseYamlValue(v.trim(), type));
-		}
-		return trimmed;
-	}
-	const num = Number(trimmed);
-	if (!isNaN(num) && trimmed !== '' && String(num) === trimmed) return num;
-	if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
-		return trimmed.slice(1, -1).split(',').map(v => parseYamlValue(v.trim(), type));
-	}
-	return trimmed;
-}
-
 function stringifyFrontmatter(frontmatter: TaskFileFrontmatter): string {
-	const lines = ['---'];
+	const filtered: Record<string, unknown> = {};
 	for (const [key, value] of Object.entries(frontmatter)) {
 		if (value === undefined) continue;
-		lines.push(`${key}: ${formatYamlValue(value)}`);
+		filtered[key] = value;
 	}
-	lines.push('---');
-	return lines.join('\n');
-}
-
-/**
- * True when a YAML parser (js-yaml core schema) would read the string as a
- * non-string scalar (number, boolean, null, empty). Such strings must be
- * quoted on write, otherwise "07.2026" round-trips as the number 7.2026 and
- * the value stops matching its column.
- */
-function yamlNeedsQuotes(value: string): boolean {
-	if (value === '') return true;
-	if (/^(true|false|null|~|yes|no|on|off)$/i.test(value)) return true;
-	if (/^[-+]?0[xob][0-9a-fA-F_]+$/.test(value)) return true; // hex/octal/binary
-	// ints, floats (incl. leading-zero like 07.2026), and exponents
-	if (/^[-+]?[0-9][0-9_]*(\.[0-9_]*)?([eE][-+]?[0-9]+)?$/.test(value)) return true;
-	// YAML tag indicator — `!` / `!!` / `!!!` would be read as a tag, not text
-	if (/^!/.test(value)) return true;
-	return false;
-}
-
-function formatYamlValue(value: unknown): string {
-	if (value === null) return 'null';
-	if (typeof value === 'string') {
-		// Only quote when necessary for YAML round-trip safety:
-		// - empty string
-		// - strings that would be parsed as non-string scalars (bool, null, number, etc.)
-		// - strings with leading/trailing whitespace
-		// - strings containing newlines
-		// - strings starting with YAML indicators (!, &, *, |, >, -, ?, :, @, `)
-		// - strings containing # (comment) not at start
-		// - strings containing : followed by space (key: value ambiguity)
-		const needsQuotes =
-			value === '' ||
-			value.startsWith(' ') ||
-			value.endsWith(' ') ||
-			value.includes('\n') ||
-			value.includes('\r') ||
-			yamlNeedsQuotes(value) ||
-			/^[!&*|>\-?@`]/.test(value) ||
-			/^:/.test(value) ||
-			(value.includes(': ') && !value.startsWith('"') && !value.startsWith("'")) ||
-			(value.includes('#') && !value.startsWith('#'));
-		if (needsQuotes) {
-			return `"${value.replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r')}"`;
-		}
-		return value;
-	}
-	if (typeof value === 'boolean') return value ? 'true' : 'false';
-	if (typeof value === 'number') return String(value);
-	if (Array.isArray(value)) {
-		return `[${value.map(formatYamlValue).join(', ')}]`;
-	}
-	if (typeof value === 'object') {
-		return JSON.stringify(value);
-	}
-	return String(value);
+	const yaml = stringifyYaml(filtered).replace(/\n+$/, '');
+	return `---\n${yaml}\n---`;
 }
 
 function createTaskFileContent(frontmatter: TaskFileFrontmatter, body: string = ''): string {
@@ -294,10 +200,10 @@ export class TaskFileManager {
 		this.vault = deps.app.vault;
 	}
 
-	async createTask(folderPath: string, initialData: Partial<TaskFileFrontmatter>, opts?: { fileName?: string }, fieldNames?: FieldNames): Promise<Result<ObsidianFile>> {
+	async createTask(folderPath: string, initialData: Partial<TaskFileFrontmatter>, opts?: { fileName?: string }, fieldNames?: FieldNames): Promise<Result<TFile>> {
 		try {
 			const folder = this.app.vault.getAbstractFileByPath(folderPath);
-			if (!folder || !isFolder(folder)) {
+			if (!(folder instanceof TFolder)) {
 				return { success: false, error: new Error(`Folder not found: ${folderPath}`) };
 			}
 
@@ -306,8 +212,9 @@ export class TaskFileManager {
 
 			// Only write fields that carry a meaningful value. Empty values are
 			// omitted so a fresh task file stays clean.
-			// Internal fields (id, title, createdAt, updatedAt) are NOT written to frontmatter.
-			// Title is derived from filename, id from filename, timestamps from file system.
+			// Internal fields (id, createdAt, updatedAt) are NOT written to frontmatter.
+			// The title is derived from the filename unless the file name had to
+			// differ from the entered title (uniqueness suffix, sanitized characters).
 			const frontmatter: Record<string, unknown> = {
 				[names.updatedAt]: now,
 			};
@@ -322,16 +229,23 @@ export class TaskFileManager {
 			}
 
 			// Name the file after the task title (sanitized for the filesystem).
-			const baseName = sanitizeFileName(String(initialData.title ?? 'Untitled Task'));
+			const taskTitle = String(initialData.title ?? 'Untitled Task');
+			const baseName = sanitizeFileName(taskTitle);
 			const fileName = opts?.fileName ?? `${baseName}.md`;
+			if (fileName.replace(/\.md$/i, '') !== taskTitle) {
+				frontmatter['title'] = taskTitle;
+			}
 			const filePath = `${folderPath}/${fileName}`;
-			if (this.app.vault.getAbstractFileByPath(filePath)) {
+			const existingByPath = this.app.vault.getAbstractFileByPath(filePath);
+			const collision = findFileNameCollisionInFolder(folder, fileName)
+				?? (existingByPath instanceof TFile ? existingByPath : null);
+			if (collision) {
 				return { success: false, conflict: true, error: new Error(`A file named "${fileName}" already exists`) };
 			}
 			const content = createTaskFileContent(frontmatter as TaskFileFrontmatter);
 
 			const file = await this.vault.create(filePath, content);
-			return { success: true, data: file as unknown as ObsidianFile };
+			return { success: true, data: file };
 		} catch (error) {
 			return { success: false, error: error as Error };
 		}
@@ -340,19 +254,18 @@ export class TaskFileManager {
 	async readTask(filePath: string, typeMap?: Record<string, string>, fieldNames?: FieldNames): Promise<Result<TaskFileSchema>> {
 		try {
 			const file = this.app.vault.getAbstractFileByPath(filePath);
-			if (!file || !isFile(file)) {
+			if (!(file instanceof TFile)) {
 				return { success: false, error: new Error(`File not found: ${filePath}`) };
 			}
 
-			const content = await this.vault.read(toTFile(file));
+			const content = await this.vault.read(file);
 			const parseResult = parseFrontmatter(content, typeMap);
 
 			if (!isSuccess(parseResult)) {
 				return { success: false, error: parseResult.error };
 			}
 
-			const bodyMatch = content.match(/^---\n[\s\S]*?\n---(?:\n|$)([\s\S]*)/);
-			const body = bodyMatch ? bodyMatch[1] : '';
+			const body = extractFrontmatterBlock(content)?.body ?? '';
 			const inline = parseInlineFields(body);
 
 			const frontmatter = normalizeFrontmatterKeys(parseResult.data, file.name.replace(/\.md$/i, '')) as TaskFileFrontmatter;
@@ -370,8 +283,8 @@ export class TaskFileManager {
 				_title: frontmatter.title ?? 'Untitled',
 				id: frontmatter.id ?? '',
 				title: frontmatter.title ?? 'Untitled',
-				createdAt: String(frontmatter[names.createdAt] ?? frontmatter.createdAt ?? new Date().toISOString()),
-				updatedAt: String((frontmatter as Record<string, unknown>)[updatedAtKey] ?? frontmatter.updatedAt ?? new Date().toISOString()),
+				createdAt: valueToString(frontmatter[names.createdAt] ?? frontmatter.createdAt ?? new Date().toISOString()),
+				updatedAt: valueToString((frontmatter as Record<string, unknown>)[updatedAtKey] ?? frontmatter.updatedAt ?? new Date().toISOString()),
 				_body: body,
 				_inlineFields: inline.meta,
 				// Preserve every other property so any frontmatter key can be grouped/filtered
@@ -389,22 +302,22 @@ export class TaskFileManager {
 		}
 	}
 
-	async updateTask(filePath: string, updates: Partial<TaskFileFrontmatter>, fieldNames?: FieldNames): Promise<Result<ObsidianFile>> {
+	async updateTask(filePath: string, updates: Partial<TaskFileFrontmatter>, fieldNames?: FieldNames): Promise<Result<TFile>> {
 		try {
 			const file = this.app.vault.getAbstractFileByPath(filePath);
-			if (!file || !isFile(file)) {
+			if (!(file instanceof TFile)) {
 				return { success: false, error: new Error(`File not found: ${filePath}`) };
 			}
 
-			const content = await this.vault.read(toTFile(file));
+			const content = await this.vault.read(file);
+			const block = extractFrontmatterBlock(content);
 			const parseResult = parseFrontmatter(content);
 
 			if (!isSuccess(parseResult)) {
 				return { success: false, error: parseResult.error };
 			}
 
-			const bodyMatch = content.match(/^---\n[\s\S]*?\n---(?:\n|$)([\s\S]*)/);
-			const body = bodyMatch ? bodyMatch[1] : '';
+			const body = block?.body ?? '';
 
 			const existingFrontmatter = parseResult.data;
 			const names = fieldNames ?? defaultFieldNames(this.settings);
@@ -416,7 +329,7 @@ export class TaskFileManager {
 				});
 
 			const newContent = createTaskFileContent(mergedFrontmatter, body);
-			await this.vault.modify(toTFile(file), newContent);
+			await this.vault.modify(file, newContent);
 
 			return { success: true, data: file };
 		} catch (error) {
@@ -427,11 +340,11 @@ export class TaskFileManager {
 	async deleteTask(filePath: string): Promise<Result<void>> {
 		try {
 			const file = this.app.vault.getAbstractFileByPath(filePath);
-			if (!file || !isFile(file)) {
+			if (!(file instanceof TFile)) {
 				return { success: false, error: new Error(`File not found: ${filePath}`) };
 			}
 
-			await this.vault.trash(toTFile(file), true);
+			await this.app.fileManager.trashFile(file);
 			return { success: true, data: undefined };
 		} catch (error) {
 			return { success: false, error: error as Error };
@@ -445,7 +358,7 @@ export class TaskFileManager {
 	 */
 	async cleanupRareProperties(minUses: number = 10): Promise<Result<Record<string, number>>> {
 		try {
-			const files = (this.vault.getMarkdownFiles?.() ?? []).filter(f => !f.path.includes('/.obsidian/'));
+			const files = (this.vault.getMarkdownFiles?.() ?? []).filter(f => !f.path.startsWith(`${this.app.vault.configDir}/`));
 			const names = defaultFieldNames(this.settings);
 			const counts = new Map<string, number>();
 			const parsed = new Map<string, { file: TFile; fm: TaskFileFrontmatter; body: string }>();
@@ -454,8 +367,8 @@ export class TaskFileManager {
 				const content = await this.vault.read(file);
 				const parseResult = parseFrontmatter(content);
 				if (!isSuccess(parseResult)) continue;
-				const bodyMatch = content.match(/^---\n[\s\S]*?\n---(?:\n|$)([\s\S]*)/);
-				parsed.set(file.path, { file, fm: parseResult.data, body: bodyMatch ? bodyMatch[1] : '' });
+				const block = extractFrontmatterBlock(content);
+				parsed.set(file.path, { file, fm: parseResult.data, body: block?.body ?? '' });
 				for (const key of Object.keys(parseResult.data)) {
 					if (SYSTEM_KEYS.has(key)) continue;
 					if (key === names.updatedAt || key === names.createdAt) continue;
@@ -493,19 +406,19 @@ export class TaskFileManager {
 	async deletePropertyValues(folderPath: string, propertyId: string): Promise<Result<number>> {
 		try {
 			const folder = this.app.vault.getAbstractFileByPath(folderPath);
-			if (!folder || !isFolder(folder)) return { success: true, data: 0 };
-			const files = this.collectMarkdownFiles(toTFolder(folder), true)
-				.filter(f => !f.path.includes('/.obsidian/'));
+			if (!(folder instanceof TFolder)) return { success: true, data: 0 };
+			const files = this.collectMarkdownFiles(folder, true)
+				.filter(f => !f.path.startsWith(`${this.app.vault.configDir}/`));
 			let removed = 0;
 			for (const file of files) {
 				const content = await this.vault.read(file);
 				const parseResult = parseFrontmatter(content);
 				if (!isSuccess(parseResult)) continue;
 				if (!(propertyId in parseResult.data)) continue;
-				const bodyMatch = content.match(/^---\n[\s\S]*?\n---(?:\n|$)([\s\S]*)/);
+				const body = extractFrontmatterBlock(content)?.body ?? '';
 				const fm = parseResult.data;
 				delete fm[propertyId];
-				await this.vault.modify(file, createTaskFileContent(fm, bodyMatch ? bodyMatch[1] : ''));
+				await this.vault.modify(file, createTaskFileContent(fm, body));
 				removed++;
 			}
 			return { success: true, data: removed };
@@ -522,11 +435,11 @@ export class TaskFileManager {
 	): Promise<Result<TaskFileSchema[]>> {
 		try {
 			const folder = this.app.vault.getAbstractFileByPath(folderPath);
-			if (!folder || !isFolder(folder)) {
+			if (!(folder instanceof TFolder)) {
 				return { success: false, error: new Error(`Folder not found: ${folderPath}`) };
 			}
 
-			const files = this.collectMarkdownFiles(toTFolder(folder), includeSubfolders);
+			const files = this.collectMarkdownFiles(folder, includeSubfolders);
 			const tasks: TaskFileSchema[] = [];
 
 			for (const file of files) {
@@ -545,10 +458,10 @@ export class TaskFileManager {
 	private collectMarkdownFiles(folder: TFolder, includeSubfolders: boolean): TFile[] {
 		const files: TFile[] = [];
 		for (const child of folder.children) {
-			if (isFile(child) && child.extension === 'md') {
-				files.push(toTFile(child));
-			} else if (includeSubfolders && isFolder(child)) {
-				files.push(...this.collectMarkdownFiles(toTFolder(child), includeSubfolders));
+			if (child instanceof TFile && child.extension === 'md') {
+				files.push(child);
+			} else if (includeSubfolders && child instanceof TFolder) {
+				files.push(...this.collectMarkdownFiles(child, includeSubfolders));
 			}
 		}
 		return files;
@@ -568,7 +481,7 @@ export class TaskFileManager {
 
 		const schema: Record<string, string> = {};
 		for (const [key, types] of Object.entries(fieldTypes)) {
-			schema[key] = types.size === 1 ? types.values().next().value! : 'mixed';
+			schema[key] = types.size === 1 ? [...types][0] : 'mixed';
 		}
 		return schema;
 	}
@@ -579,7 +492,7 @@ export class TaskFileManager {
 		if (typeof value === 'number') return 'number';
 		if (Array.isArray(value)) return 'array';
 		if (typeof value === 'object') return 'object';
-		const str = String(value);
+		const str = valueToString(value);
 		if (/^\d{4}-\d{2}-\d{2}/.test(str)) return 'date';
 		if (/^\d+$/.test(str)) return 'number';
 		if (str === 'true' || str === 'false') return 'boolean';
@@ -592,13 +505,43 @@ export class TaskFileManager {
 }
 
 /** Strip characters Obsidian/Windows forbid in filenames; fall back to a safe name. */
-function sanitizeFileName(name: string): string {
-	// Keep only printable ASCII (space through tilde), remove filesystem-forbidden chars, and leading/trailing dots/spaces.
-	const cleaned = name
-		.replace(/[^\x20-\x7e]/g, '') // remove non-printable ASCII
+export function sanitizeFileName(name: string): string {
+	const withoutControls = Array.from(name.normalize('NFC'))
+		.filter(ch => {
+			const code = ch.codePointAt(0) ?? 0;
+			return code > 0x1f && code !== 0x7f;
+		})
+		.join('');
+	const cleaned = withoutControls
 		.replace(/[\\/:*?"<>|#^[\]]/g, '') // filesystem forbidden
 		.replace(/^\.+/, '') // leading dots
 		.replace(/\.+$/, '') // trailing dots
 		.trim();
 	return cleaned || 'Untitled';
+}
+
+function normalizedFileName(name: string): string {
+	return name.normalize('NFC').toLowerCase();
+}
+
+export function findFileNameCollisionInFolder(folder: TFolder, fileName: string): TFile | null {
+	const target = normalizedFileName(fileName);
+	for (const child of folder.children) {
+		if (child instanceof TFile && normalizedFileName(child.name) === target) return child;
+	}
+	return null;
+}
+
+export function isFileNameTakenInFolder(folder: TFolder, fileName: string): boolean {
+	return findFileNameCollisionInFolder(folder, fileName) !== null;
+}
+
+export function nextAvailableTaskFileName(baseName: string, folder: TFolder | null, folderPath: string, vault: Vault): string {
+	let suffix = 1;
+	let proposed = `${baseName} (${suffix}).md`;
+	while ((folder !== null && findFileNameCollisionInFolder(folder, proposed)) || vault.getAbstractFileByPath(`${folderPath}/${proposed}`)) {
+		suffix += 1;
+		proposed = `${baseName} (${suffix}).md`;
+	}
+	return proposed;
 }

@@ -59,6 +59,8 @@ export interface PluginSettings {
 	cardFontSize?: number;
 	/** Compact toolbar: Customize and Add task become icon-only buttons. */
 	compactMode?: boolean;
+	/** Whether the user has completed the initial color rules setup. */
+	hasCompletedOnboarding?: boolean;
 }
 
 export const DEFAULT_SETTINGS: PluginSettings = {
@@ -77,4 +79,5 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	colorGroupPanels: false,
 	cardFontSize: 14,
 	compactMode: false,
+	hasCompletedOnboarding: false,
 };

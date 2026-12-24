@@ -2,10 +2,29 @@ import { describe, it, expect, vi } from 'vitest';
 import { serializeBoardConfig, deserializeBoardConfig, ColorCoderManager } from './ColorCoderManager';
 import { DEFAULT_BOARD_CONFIG, BoardConfig, ViewConfig } from '../types/index';
 import { TaskFileSchema } from '../types/task-schema';
+import { App, TFile, TFolder, Vault, parseYaml } from 'obsidian';
+import { PluginSettings } from '../types/plugin-settings';
+
+type MockFile = TFile;
+
+const makeFile = (path: string): TFile => {
+	const file = new TFile();
+	file.path = path;
+	file.name = path.split('/').pop() || '';
+	file.extension = file.name.split('.').pop() || '';
+	return file;
+};
+
+const makeFolder = (path: string): TFolder => {
+	const folder = new TFolder();
+	folder.path = path;
+	folder.name = path.split('/').pop() || '';
+	return folder;
+};
 
 const mockVault = (content: string) => ({
 	cachedRead: () => Promise.resolve(content),
-});
+}) as unknown as Vault;
 
 describe('Board config serialization', () => {
 	it('round-trips a config through frontmatter', async () => {
@@ -15,7 +34,7 @@ describe('Board config serialization', () => {
 		};
 
 		const content = serializeBoardConfig(config);
-		const result = await deserializeBoardConfig(mockVault(content), {} as any);
+		const result = await deserializeBoardConfig(mockVault(content), {} as unknown as MockFile);
 
 		expect(result.schema).toHaveLength(1);
 		expect(result.schema[0].id).toBe('status');
@@ -24,8 +43,64 @@ describe('Board config serialization', () => {
 	});
 
 	it('returns defaults for a board file with no frontmatter', async () => {
-		const result = await deserializeBoardConfig(mockVault('# just a note'), {} as any);
+		const result = await deserializeBoardConfig(mockVault('# just a note'), {} as unknown as MockFile);
 		expect(result).toEqual(DEFAULT_BOARD_CONFIG);
+	});
+
+	it('round-trips board config with YAML special characters in names, options, and rules', async () => {
+		const rule: NonNullable<BoardConfig['colorRules']>[number] = {
+			id: 'r1',
+			name: 'Rule "one": a\\b #tag',
+			kind: 'condition',
+			columnId: 'Status: "x"',
+			operator: 'is',
+			value: 'x: "y" \\ z',
+			backgroundColor: '#fff',
+			textColor: '#000',
+			priority: 0,
+		};
+		const config: BoardConfig = {
+			schema: [
+				{
+					id: 'Status: "x"',
+					name: 'Status: "quoted" \\ name',
+					type: 'select',
+					visible: true,
+					options: [
+						{ value: 'a: b' },
+						{ value: '"quoted"' },
+						{ value: 'a\\b' },
+						{ value: 'true' },
+						{ value: 'Przyjęte: "tak"' },
+					],
+				},
+			],
+			views: [{ id: 'view: "one" \\', type: 'board', filters: [], sorts: [], hiddenColumns: [], columnWidths: {} }],
+			colorRules: [rule],
+			createdAtFieldName: 'Created: "At" \\',
+			updatedAtFieldName: 'Updated At #1',
+			pageSize: 25,
+		};
+
+		const content = serializeBoardConfig(config);
+		expect(content.startsWith('---\n')).toBe(true);
+		const match = content.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+		expect(match).not.toBeNull();
+		const raw = parseYaml(match ? match[1] : '') as Record<string, unknown>;
+		expect(raw.schema).toEqual(config.schema);
+		expect(raw.views).toEqual(config.views);
+		expect(raw.colorRules).toEqual(config.colorRules);
+		expect(raw.createdAtFieldName).toBe(config.createdAtFieldName);
+		expect(raw.updatedAtFieldName).toBe(config.updatedAtFieldName);
+		expect(raw.pageSize).toBe(25);
+
+		const result = await deserializeBoardConfig(mockVault(content), {} as unknown as MockFile);
+		expect(result.schema).toEqual(config.schema);
+		expect(result.views).toEqual(config.views);
+		expect(result.colorRules).toEqual(config.colorRules);
+		expect(result.createdAtFieldName).toBe(config.createdAtFieldName);
+		expect(result.updatedAtFieldName).toBe(config.updatedAtFieldName);
+		expect(result.pageSize).toBe(25);
 	});
 });
 
@@ -50,13 +125,13 @@ describe('createBoard', () => {
 			createdAtFieldName: 'created At',
 			updatedAtFieldName: 'updatedAt',
 		};
-		const manager = new ColorCoderManager({ vault } as any, 'MyBoard', settings as any);
+		const manager = new ColorCoderManager({ vault } as unknown as App, 'MyBoard', settings as unknown as PluginSettings);
 
 		await manager.createBoard('Folder');
 
 		expect(created).toHaveLength(1);
 		expect(created[0].path).toBe('Folder/MyBoard.md');
-		const result = await deserializeBoardConfig(mockVault(created[0].content), {} as any);
+		const result = await deserializeBoardConfig(mockVault(created[0].content), {} as unknown as MockFile);
 		expect(result.pageSize).toBe(30);
 		expect(result.colorGroupPanels).toBe(true);
 		expect(result.cardFontSize).toBe(18);
@@ -82,7 +157,7 @@ describe('createBoard', () => {
 			colorRules: [],
 			pageSize: 30,
 		};
-		const manager = new ColorCoderManager({ vault } as any, 'old-last-used-name', settings as any);
+		const manager = new ColorCoderManager({ vault } as unknown as App, 'old-last-used-name', settings);
 
 		await manager.createBoard('Folder');
 
@@ -90,19 +165,21 @@ describe('createBoard', () => {
 	});
 
 	it('returns an existing board in the folder instead of creating a duplicate', async () => {
-		const existing = { path: 'Folder/ColorCoder-board.md', extension: 'md', name: 'ColorCoder-board.md' };
+		const existing = makeFile('Folder/ColorCoder-board.md');
+		const boardFolder = makeFolder('Folder');
+		boardFolder.children.push(existing);
 		const vault = {
-			getAbstractFileByPath: (p: string) => (p === 'Folder' ? { children: [existing] } : null),
+			getAbstractFileByPath: (p: string) => (p === 'Folder' ? boardFolder : null),
 			getFileByPath: () => existing,
-			metadataCache: { getFileCache: (f: any) => (f === existing ? { frontmatter: { ccBoard: true } } : null) },
+			metadataCache: { getFileCache: (f: unknown) => (f === existing ? { frontmatter: { ccBoard: true } } : null) },
 			create: () => Promise.resolve({}),
 		};
-		const manager = new ColorCoderManager({ vault } as any, 'ColorCoder-board', {
+		const manager = new ColorCoderManager({ vault } as unknown as App, 'ColorCoder-board', {
 			databaseFileName: 'ColorCoder-board',
 			defaultBoardConfig: { schema: [], views: [] },
 			colorRules: [],
 			pageSize: 30,
-		} as any);
+		});
 
 		const result = await manager.createBoard('Folder');
 
@@ -112,7 +189,7 @@ describe('createBoard', () => {
 
 describe('getAvailableProperties', () => {
 	it('collects all non-internal property names from tasks', () => {
-		const manager = new ColorCoderManager({ vault: {} }, 'board.json');
+		const manager = new ColorCoderManager({ vault: {} } as unknown as App, 'board.json');
 		const makeTask = (overrides: Partial<TaskFileSchema>): TaskFileSchema => ({
 			_file: 'a.md',
 			_title: 'A',
@@ -136,12 +213,12 @@ describe('getAvailableProperties', () => {
 	});
 
 	it('returns empty for no tasks', () => {
-		const manager = new ColorCoderManager({ vault: {} }, 'board.json');
+		const manager = new ColorCoderManager({ vault: {} } as unknown as App, 'board.json');
 		expect(manager.getAvailableProperties([])).toEqual([]);
 	});
 
 	it('omits keys that are empty on every task', () => {
-		const manager = new ColorCoderManager({ vault: {} }, 'board.json');
+		const manager = new ColorCoderManager({ vault: {} } as unknown as App, 'board.json');
 		const makeTask = (overrides: Partial<TaskFileSchema>): TaskFileSchema => ({
 			_file: 'a.md',
 			_title: 'A',
@@ -167,7 +244,7 @@ describe('getAvailableProperties', () => {
 	});
 
 	it('hides only the structural canonical keys', () => {
-		const manager = new ColorCoderManager({ vault: {} }, 'board.json');
+		const manager = new ColorCoderManager({ vault: {} } as unknown as App, 'board.json');
 		const makeTask = (overrides: Partial<TaskFileSchema>): TaskFileSchema => ({
 			_file: 'a.md',
 			_title: 'A',
@@ -206,24 +283,27 @@ describe('getAvailableProperties', () => {
 
 describe('getTasksForBoard', () => {
 	it('excludes the board file itself from the task list', async () => {
-		const board = { path: 'folder/MyBoard.md', name: 'MyBoard.md', basename: 'MyBoard', parent: { path: 'folder' }, extension: 'md' };
-		const taskFile = { path: 'folder/task.md', name: 'task.md', basename: 'task', parent: { path: 'folder' }, extension: 'md' };
+		const board = makeFile('folder/MyBoard.md');
+		const taskFile = makeFile('folder/task.md');
+		const folder = makeFolder('folder');
+		folder.children.push(taskFile, board);
+		board.parent = folder;
 		const boardContent = '---\nccBoard: true\nschema: []\nviews: []\npageSize: 30\ncardFontSize: 18\n---\n';
 		const vault = {
-			cachedRead: (f: any) => Promise.resolve(f === board ? boardContent : '---\nStatus: To do\n---\n'),
+			cachedRead: (f: unknown) => Promise.resolve(f === board ? boardContent : '---\nStatus: To do\n---\n'),
 			getAbstractFileByPath: (p: string) =>
-				p === 'folder' ? { children: [taskFile, board] }
+				p === 'folder' ? folder
 				: p === 'folder/task.md' ? taskFile
 				: p === 'folder/MyBoard.md' ? board
 				: null,
-			read: (f: any) => Promise.resolve(f === board ? boardContent : '---\nStatus: To do\n---\n'),
+			read: (f: unknown) => Promise.resolve(f === board ? boardContent : '---\nStatus: To do\n---\n'),
 			modify: () => Promise.resolve(),
 		};
-		const manager = new ColorCoderManager({ vault } as any, 'MyBoard', {
+		const manager = new ColorCoderManager({ vault } as unknown as App, 'MyBoard', {
 			defaultBoardConfig: { schema: [], views: [] },
-		} as any);
+		} as unknown as PluginSettings);
 
-		const result = await manager.getTasksForBoard(board as any);
+		const result = await manager.getTasksForBoard(board);
 
 		expect(result.success).toBe(true);
 		expect(result.data?.length).toBe(1);
@@ -231,26 +311,30 @@ describe('getTasksForBoard', () => {
 	});
 
 	it('excludes every board file in the folder, not just the current one', async () => {
-		const board = { path: 'folder/MyBoard.md', name: 'MyBoard.md', basename: 'MyBoard', parent: { path: 'folder' }, extension: 'md' };
-		const otherBoard = { path: 'folder/Other-board.md', name: 'Other-board.md', basename: 'Other-board', parent: { path: 'folder' }, extension: 'md' };
-		const taskFile = { path: 'folder/task.md', name: 'task.md', basename: 'task', parent: { path: 'folder' }, extension: 'md' };
+		const board = makeFile('folder/MyBoard.md');
+		const otherBoard = makeFile('folder/Other-board.md');
+		const taskFile = makeFile('folder/task.md');
+		const folder = makeFolder('folder');
+		folder.children.push(taskFile, board, otherBoard);
+		board.parent = folder;
+		otherBoard.parent = folder;
 		const boardContent = '---\nccBoard: true\nschema: []\nviews: []\ncolorRules: []\n---\n';
 		const vault = {
-			cachedRead: (f: any) => Promise.resolve(f === board || f === otherBoard ? boardContent : '---\nStatus: To do\n---\n'),
+			cachedRead: (f: unknown) => Promise.resolve(f === board || f === otherBoard ? boardContent : '---\nStatus: To do\n---\n'),
 			getAbstractFileByPath: (p: string) =>
-				p === 'folder' ? { children: [taskFile, board, otherBoard] }
+				p === 'folder' ? folder
 				: p === 'folder/task.md' ? taskFile
 				: p === 'folder/MyBoard.md' ? board
 				: p === 'folder/Other-board.md' ? otherBoard
 				: null,
-			read: (f: any) => Promise.resolve(f === board || f === otherBoard ? boardContent : '---\nStatus: To do\n---\n'),
+			read: (f: unknown) => Promise.resolve(f === board || f === otherBoard ? boardContent : '---\nStatus: To do\n---\n'),
 			modify: () => Promise.resolve(),
 		};
-		const manager = new ColorCoderManager({ vault } as any, 'MyBoard', {
+		const manager = new ColorCoderManager({ vault } as unknown as App, 'MyBoard', {
 			defaultBoardConfig: { schema: [], views: [] },
-		} as any);
+		} as unknown as PluginSettings);
 
-		const result = await manager.getTasksForBoard(board as any);
+		const result = await manager.getTasksForBoard(board);
 
 		expect(result.success).toBe(true);
 		expect(result.data?.length).toBe(1);
@@ -264,7 +348,7 @@ describe('autoAdoptProperties', () => {
 		const writes: string[] = [];
 		const vault = {
 			cachedRead: () => Promise.resolve(boardContent),
-			modify: (_f: any, content: string) => { writes.push(content); return Promise.resolve(); },
+			modify: (_f: unknown, content: string) => { writes.push(content); return Promise.resolve(); },
 		};
 		return { board, vault, writes };
 	};
@@ -281,9 +365,9 @@ describe('autoAdoptProperties', () => {
 
 	it('adopts newly detected task properties into the board schema', async () => {
 		const { board, vault, writes } = makeVault('---\nccBoard: true\nschema: []\nviews: []\n---\n');
-		const manager = new ColorCoderManager({ vault } as any, 'MyBoard');
+		const manager = new ColorCoderManager({ vault } as unknown as App, 'MyBoard');
 
-		await manager.autoAdoptProperties(board as any, [makeTask({ Status: 'To do', Priority: 'High' })]);
+		await manager.autoAdoptProperties(board as unknown as MockFile, [makeTask({ Status: 'To do', Priority: 'High' })]);
 
 		expect(writes.length).toBe(1);
 		expect(writes[0]).toContain('"id":"Status"');
@@ -293,9 +377,9 @@ describe('autoAdoptProperties', () => {
 	it('does not re-adopt properties already in the schema', async () => {
 		const content = '---\nccBoard: true\nschema: [{"id":"Status","name":"Status","type":"text","visible":true}]\nviews: []\n---\n';
 		const { board, vault, writes } = makeVault(content);
-		const manager = new ColorCoderManager({ vault } as any, 'MyBoard');
+		const manager = new ColorCoderManager({ vault } as unknown as App, 'MyBoard');
 
-		await manager.autoAdoptProperties(board as any, [makeTask({ Status: 'To do' })]);
+		await manager.autoAdoptProperties(board as unknown as MockFile, [makeTask({ Status: 'To do' })]);
 
 		expect(writes.length).toBe(0);
 	});
@@ -303,9 +387,9 @@ describe('autoAdoptProperties', () => {
 	it('does not re-adopt properties the user explicitly excluded', async () => {
 		const content = '---\nccBoard: true\nschema: [{"id":"Status","name":"Status","type":"text","visible":true,"excluded":true}]\nviews: []\n---\n';
 		const { board, vault, writes } = makeVault(content);
-		const manager = new ColorCoderManager({ vault } as any, 'MyBoard');
+		const manager = new ColorCoderManager({ vault } as unknown as App, 'MyBoard');
 
-		await manager.autoAdoptProperties(board as any, [makeTask({ Status: 'To do' })]);
+		await manager.autoAdoptProperties(board as unknown as MockFile, [makeTask({ Status: 'To do' })]);
 
 		expect(writes.length).toBe(0);
 	});
@@ -314,7 +398,7 @@ describe('autoAdoptProperties', () => {
 describe('getVaultPropertyStats', () => {
 	const makeVault = (files: Record<string, string>) => ({
 		getMarkdownFiles: () => Object.keys(files).map(path => ({ path, name: path.split('/').pop(), extension: 'md' })),
-		read: (file: any) => Promise.resolve(files[file.path]),
+		read: (file: { path: string }) => Promise.resolve(files[file.path]),
 	});
 
 	it('collects real properties and skips board files and hallucinated keys', async () => {
@@ -323,7 +407,7 @@ describe('getVaultPropertyStats', () => {
 			'b.md': '---\nStatus: Done\n---\n',
 			'board-board.md': '---\nschema: []\nviews: []\ncolorRules: []\n---\n',
 		});
-		const manager = new ColorCoderManager({ vault }, 'board.json');
+		const manager = new ColorCoderManager({ vault } as unknown as App, 'board.json');
 
 		const stats = await manager.getVaultPropertyStats();
 		const keys = stats.map(s => s.key);
@@ -359,10 +443,10 @@ describe('updateViewConfig', () => {
 			cachedRead: () => Promise.resolve(boardContent),
 			modify,
 		};
-		const manager = new ColorCoderManager({ vault }, 'board.json');
+		const manager = new ColorCoderManager({ vault } as unknown as App, 'board.json');
 		const updater = (view: ViewConfig): ViewConfig => ({ ...view, groupByColumnId: 'Team' });
 
-		const ok = await manager.updateViewConfig(file as any, updater);
+		const ok = await manager.updateViewConfig(file as unknown as MockFile, updater);
 
 		expect(ok).toBe(true);
 		expect(modify).toHaveBeenCalledTimes(1);
@@ -376,8 +460,8 @@ describe('cleanupRareProperties', () => {
 		const modified = new Map<string, string>();
 		return {
 			getMarkdownFiles: () => Object.keys(files).map(path => ({ path, name: path.split('/').pop(), extension: 'md' })),
-			read: (file: any) => Promise.resolve(files[file.path]),
-			modify: (file: any, content: string) => {
+			read: (file: { path: string }) => Promise.resolve(files[file.path]),
+			modify: (file: { path: string }, content: string) => {
 				modified.set(file.path, content);
 				return Promise.resolve();
 			},
@@ -391,7 +475,7 @@ describe('cleanupRareProperties', () => {
 			'b.md': '---\nStatus: Done\nRareTag: y\n---\n',
 			'c.md': '---\nStatus: To do\n---\n',
 		});
-		const manager = new ColorCoderManager({ vault }, 'board.json');
+		const manager = new ColorCoderManager({ vault } as unknown as App, 'board.json');
 
 		const result = await manager.cleanupRareProperties(3);
 
@@ -411,7 +495,7 @@ describe('cleanupRareProperties', () => {
 			'a.md': '---\nStatus: To do\n---\n',
 			'b.md': '---\nStatus: Done\n---\n',
 		});
-		const manager = new ColorCoderManager({ vault }, 'board.json');
+		const manager = new ColorCoderManager({ vault } as unknown as App, 'board.json');
 
 		const result = await manager.cleanupRareProperties(2);
 		expect(result.success).toBe(true);
@@ -422,14 +506,18 @@ describe('cleanupRareProperties', () => {
 
 describe('per-board color rules', () => {
 	const rule = { id: 'r1', name: 'R', kind: 'condition', columnId: 'Status', operator: 'is', value: 'x', backgroundColor: '#fff', textColor: '#000', priority: 0 };
-	const boardFile = { path: 'a/ColorCoder-board.md', name: 'ColorCoder-board.md', extension: 'md', parent: { path: 'a' } };
+	const boardFile = makeFile('a/ColorCoder-board.md');
+	const boardFolder = makeFolder('a');
+	boardFile.parent = boardFolder;
+	const root = makeFolder('');
+	root.children.push(boardFile);
 
 	const makeVault = (content: string) => {
 		const writes: string[] = [];
 		const vault = {
-			getRoot: () => ({ children: [boardFile] }),
+			getRoot: () => root,
 			cachedRead: () => Promise.resolve(content),
-			modify: (_f: any, c: string) => { writes.push(c); return Promise.resolve(); },
+			modify: (_f: unknown, c: string) => { writes.push(c); return Promise.resolve(); },
 		};
 		return { vault, writes };
 	};
@@ -437,7 +525,7 @@ describe('per-board color rules', () => {
 	it('migrates global rules into boards that lack their own snapshot', async () => {
 		const { vault, writes } = makeVault('---\nccBoard: true\nschema: []\nviews: []\n---\n');
 		const settings = { databaseFileName: 'ColorCoder-board', defaultBoardConfig: { schema: [], views: [] }, colorRules: [rule] };
-		const manager = new ColorCoderManager({ vault } as any, 'ColorCoder-board', settings as any);
+		const manager = new ColorCoderManager({ vault } as unknown as App, 'ColorCoder-board', settings as unknown as PluginSettings);
 
 		const n = await manager.migrateBoardColorRules();
 
@@ -448,7 +536,7 @@ describe('per-board color rules', () => {
 	it('does not overwrite boards that already have their own rules', async () => {
 		const { vault, writes } = makeVault('---\nccBoard: true\nschema: []\nviews: []\ncolorRules: [{"id":"own"}]\n---\n');
 		const settings = { databaseFileName: 'ColorCoder-board', defaultBoardConfig: { schema: [], views: [] }, colorRules: [rule] };
-		const manager = new ColorCoderManager({ vault } as any, 'ColorCoder-board', settings as any);
+		const manager = new ColorCoderManager({ vault } as unknown as App, 'ColorCoder-board', settings as unknown as PluginSettings);
 
 		const n = await manager.migrateBoardColorRules();
 
@@ -464,7 +552,7 @@ describe('per-board color rules', () => {
 			colorRules: [rule],
 			pageSize: 25,
 		};
-		const manager = new ColorCoderManager({ vault } as any, 'ColorCoder-board', settings as any);
+		const manager = new ColorCoderManager({ vault } as unknown as App, 'ColorCoder-board', settings as unknown as PluginSettings);
 
 		const n = await manager.applyDefaultsToAllBoards();
 

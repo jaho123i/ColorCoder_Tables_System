@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { TaskFileSchema } from '../types/task-schema';
-import { BoardConfig, ColorRule, ViewConfig, DEFAULT_VIEW } from '../types/index';
+import { ColorRule, ViewConfig, DEFAULT_VIEW } from '../types/index';
 import { getGroups, reorderGroups } from '../core/virtual-grouping';
 import { applySegments, SegmentResult } from '../core/segmented-view';
 import { computeColor, computeGroupColor, ColorOutput } from '../core/color-coding';
+import { valueToString } from '../core/value-utils';
 
 export interface BoardColumnData {
 	id: string;
@@ -80,7 +81,7 @@ function distinctValues(tasks: TaskFileSchema[], fieldId: string): string[] {
 		if (Array.isArray(v)) {
 			for (const item of v) seen.add(String(item));
 		} else {
-			seen.add(String(v));
+			seen.add(valueToString(v));
 		}
 	}
 	return [...seen];
@@ -157,7 +158,7 @@ export function buildColumns(
 		// Apply per-group card order when one is stored; keep unlisted tasks after in original order.
 		const order = view.boardTaskOrder?.[group.key];
 		let groupTasks = group.tasks;
-		if (order && order.length > 0) {
+		if (Array.isArray(order) && order.length > 0) {
 			const byFile = new Map(groupTasks.map(t => [t._file, t]));
 			const sorted: TaskFileSchema[] = [];
 			for (const f of order) {
@@ -216,7 +217,6 @@ export function buildSwimlanes(
 
 export const useBoardData = (
 	tasks: TaskFileSchema[],
-	config: BoardConfig,
 	view: ViewConfig,
 	colorRules: ColorRule[],
 	propertyOptions?: string[],

@@ -1,9 +1,11 @@
-import { TFile, TFolder } from 'obsidian';
+import { App, parseYaml, stringifyYaml, TFile, TFolder, Vault } from 'obsidian';
 import { BoardConfig, DEFAULT_BOARD_CONFIG, ViewConfig, DEFAULT_VIEW, ColumnSchema } from '../types/index';
 import { TaskFileManager, FieldNames } from './task-file-manager';
 import { PluginSettings } from '../types/plugin-settings';
 import { TaskFileFrontmatter, TaskFileSchema } from '../types/task-schema';
 import { inferPropertyType } from './property-types';
+import { valueToString } from './value-utils';
+import { adoptStatsIntoSchema, PropertyStat } from './property-adoption';
 
 const BOARD_FILE_SUFFIX = '-board.md';
 
@@ -20,30 +22,29 @@ const HALLUCINATED_KEYS = new Set([
 	'id', 'title', 'createdAt', 'updatedAt',
 ]);
 
-/** Minimal YAML scalar parse for the vault stats scan (frontmatter values are single-line). */
-function parseScalar(value: string): unknown {
-	const trimmed = value.trim();
-	if (trimmed.startsWith('"') && trimmed.endsWith('"')) return trimmed.slice(1, -1);
-	if (trimmed.startsWith("'") && trimmed.endsWith("'")) return trimmed.slice(1, -1);
-	if (trimmed === 'true') return true;
-	if (trimmed === 'false') return false;
-	if (trimmed === 'null' || trimmed === '~') return null;
-	if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
-		return trimmed
-			.slice(1, -1)
-			.split(',')
-			.map(v => parseScalar(v.trim()))
-			.filter(v => v !== '' && v !== null);
-	}
-	// Never coerce numbers here — we want display values, not math.
-	return trimmed;
+function parseFrontmatterBlock(content: string): { data: Record<string, unknown>; body: string } | null {
+	const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)/);
+	if (!match) return null;
+	const parsed: unknown = match[1].trim() === '' ? {} : (parseYaml(match[1]) as unknown);
+	if (parsed === null || parsed === undefined) return { data: {}, body: match[2] };
+	if (typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+	return { data: parsed as Record<string, unknown>, body: match[2] };
+}
+
+function isUnknownArray(value: unknown): value is unknown[] {
+	return Array.isArray(value);
+}
+
+function stringifyFrontmatterObject(data: Record<string, unknown>): string {
+	const yaml = stringifyYaml(data).replace(/\n+$/, '');
+	return `---\n${yaml}\n---`;
 }
 
 export class ColorCoderManager {
 	private readonly taskFileManager: TaskFileManager;
-	private readonly settings: PluginSettings;
+	readonly settings: PluginSettings;
 
-	constructor(private app: any, private databaseFileName: string, settings?: PluginSettings) {
+	constructor(private app: App, private databaseFileName: string, settings?: PluginSettings) {
 		this.settings = settings ?? emptySettings();
 		this.taskFileManager = new TaskFileManager({ app, settings: this.settings });
 	}
@@ -58,23 +59,28 @@ export class ColorCoderManager {
 	}
 
 	isBoardFile(file: TFile): boolean {
-		// A board file is named exactly after the configured database file name
-		// (e.g. "MyBoard.md"), OR is a legacy "-board.md" file from before the
-		// naming change, OR carries the ccBoard marker. The marker is what keeps
-		// existing boards recognizable when the global file name is renamed, so
-		// the global setting never "unregisters" a board that has its own name.
 		const configured = this.getDatabaseFileName();
-		if (file.name === `${configured}.md` || file.name.endsWith(BOARD_FILE_SUFFIX)) return true;
+		const nameMatches = file.name === `${configured}.md` || file.name.endsWith(BOARD_FILE_SUFFIX);
 		const cache = this.app.metadataCache?.getFileCache(file);
-		return cache?.frontmatter?.['ccBoard'] === true;
+		if (cache) {
+			const fm = cache.frontmatter;
+			if (fm?.['ccBoard'] === true) return true;
+			if (Array.isArray(fm?.schema) || Array.isArray(fm?.views)) return true;
+			return false;
+		}
+		return nameMatches;
+	}
+
+	private getFolder(folderPath: string): TFolder | null {
+		if (!folderPath || folderPath === '/') return this.app.vault.getRoot();
+		const folder = this.app.vault.getAbstractFileByPath(folderPath);
+		return folder instanceof TFolder ? folder : null;
 	}
 
 	getBoardFileInFolder(folderPath: string): TFile | null {
-		const folder = this.app.vault.getAbstractFileByPath(folderPath) as TFolder | null;
-		if (!folder || !folder.children) return null;
-		const board = folder.children.find(
-			(child: any) => child.extension === 'md' && this.isBoardFile(child)
-		) as TFile | undefined;
+		const folder = this.getFolder(folderPath);
+		if (!folder) return null;
+		const board = folder.children.find((child): child is TFile => child instanceof TFile && child.extension === 'md' && this.isBoardFile(child));
 		return board ?? null;
 	}
 
@@ -87,29 +93,41 @@ export class ColorCoderManager {
 		// (no "-board" suffix appended) — the user's name is used verbatim. If a
 		// non-board file already uses that name, pick a numbered variant.
 		const base = this.getDatabaseFileName();
+		const folder = folderPath.replace(/\/+$/, '');
 		let boardName = `${base}.md`;
-		let filePath = `${folderPath.replace(/\/$/, '')}/${boardName}`;
+		let filePath = folder ? `${folder}/${boardName}` : boardName;
 		let n = 2;
 		while (this.app.vault.getAbstractFileByPath(filePath)) {
 			boardName = `${base} ${n}.md`;
-			filePath = `${folderPath.replace(/\/$/, '')}/${boardName}`;
+			filePath = folder ? `${folder}/${boardName}` : boardName;
 			n++;
 		}
+		const folderStats = await this.getFolderPropertyStats(folderPath);
+		const excluded = new Set(this.settings?.excludedProperties ?? []);
+		const schema = adoptStatsIntoSchema(
+			folderStats,
+			this.settings?.defaultBoardConfig?.schema ?? [],
+			excluded
+		);
 		// Snapshot the current global General settings into the board so it is
 		// self-contained: later global changes never override this board.
+		const globalRules = this.settings?.colorRules ?? [];
+		const colorRules = globalRules.length > 0
+			? globalRules.map(r => ({ ...r }))
+			: [];
 		const config: BoardConfig = {
 			...DEFAULT_BOARD_CONFIG,
-			schema: this.settings?.defaultBoardConfig?.schema ?? [],
+			schema,
 			pageSize: this.settings?.pageSize,
 			colorGroupPanels: this.settings?.colorGroupPanels,
 			cardFontSize: this.settings?.cardFontSize,
 			compactMode: this.settings?.compactMode,
 			createdAtFieldName: this.settings?.createdAtFieldName,
 			updatedAtFieldName: this.settings?.updatedAtFieldName,
-			colorRules: (this.settings?.colorRules ?? []).map(r => ({ ...r })),
+			colorRules,
 		};
 		const content = serializeBoardConfig(config);
-		return this.app.vault.create(filePath, content) as Promise<TFile>;
+		return this.app.vault.create(filePath, content);
 	}
 
 	/** Rename the board's database file (Customize → General). The file name IS
@@ -134,15 +152,14 @@ export class ColorCoderManager {
 		const boards: TFile[] = [];
 		const visit = (folder: TFolder) => {
 			for (const child of folder.children) {
-				if ((child as TFile).extension === 'md' && this.isBoardFile(child as TFile)) {
-					boards.push(child as TFile);
-				} else if ((child as TFolder).children) {
-					visit(child as TFolder);
+				if (child instanceof TFile && child.extension === 'md' && this.isBoardFile(child)) {
+					boards.push(child);
+				} else if (child instanceof TFolder) {
+					visit(child);
 				}
 			}
 		};
-		const root = this.app.vault.getRoot() as TFolder;
-		visit(root);
+		visit(this.app.vault.getRoot());
 		return boards;
 	}
 
@@ -169,7 +186,7 @@ export class ColorCoderManager {
 			result.data = result.data.filter(t => {
 				if (t._file === file.path) return false;
 				const f = this.app.vault.getFileByPath?.(t._file) ?? this.app.vault.getAbstractFileByPath?.(t._file);
-				return f && (f as TFile).extension === 'md' ? !this.isBoardFile(f as TFile) : true;
+				return f instanceof TFile && f.extension === 'md' ? !this.isBoardFile(f) : true;
 			});
 			// Auto-adopt any newly detected task properties into the board schema
 			// so they get typed, appear in Quick Add, and persist.
@@ -210,9 +227,9 @@ export class ColorCoderManager {
 					const v = task[prop.id];
 					if (v === undefined || v === null || v === '') continue;
 					if (Array.isArray(v)) {
-						for (const item of v) values.add(String(item));
+						for (const item of v) values.add(valueToString(item));
 					} else {
-						values.add(String(v));
+						values.add(valueToString(v));
 					}
 				}
 				for (const v of values) {
@@ -266,7 +283,7 @@ export class ColorCoderManager {
 		const values = Array.isArray(value) ? value : [value];
 		let changed = false;
 		for (const v of values) {
-			const strValue = String(v);
+			const strValue = valueToString(v);
 			if (options.some(o => o.value === strValue)) continue;
 			options.push({ value: strValue });
 			changed = true;
@@ -325,17 +342,18 @@ export class ColorCoderManager {
 		try {
 			// Board-specific: rewrite the key in every task file in the folder.
 			const folder = boardFile.parent?.path ?? '';
-			const files = this.collectMarkdownFiles(this.app.vault.getAbstractFileByPath(folder) as TFolder);
+			const folderFile = this.app.vault.getAbstractFileByPath(folder);
+			const files = this.collectMarkdownFiles(folderFile instanceof TFolder ? folderFile : null);
 			for (const file of files) {
 				if (file.path === boardFile.path) continue;
 				const content = await this.app.vault.read(file);
-				const fmMatch = content.match(/^---\n([\s\S]*?)\n---/);
-				if (!fmMatch) continue;
-				const yaml = fmMatch[1];
-				const re = new RegExp(`^(${escapeRegExp(oldName)}):\\s*(.*)$`, 'm');
-				if (!re.test(yaml)) continue;
-				const newYaml = yaml.replace(re, `${key}: $2`);
-				const newContent = content.replace(fmMatch[1], newYaml);
+				const block = parseFrontmatterBlock(content);
+				if (!block || !(oldName in block.data)) continue;
+				const updated: Record<string, unknown> = {};
+				for (const [k, v] of Object.entries(block.data)) {
+					updated[k === oldName ? key : k] = v;
+				}
+				const newContent = `${stringifyFrontmatterObject(updated)}\n${block.body}`;
 				await this.app.vault.modify(file, newContent);
 			}
 
@@ -376,8 +394,8 @@ export class ColorCoderManager {
 		if (!folder) return [];
 		const files: TFile[] = [];
 		for (const child of folder.children) {
-			if ((child as TFile).extension === 'md') files.push(child as TFile);
-			else if ((child as TFolder).children) files.push(...this.collectMarkdownFiles(child as TFolder));
+			if (child instanceof TFile && child.extension === 'md') files.push(child);
+			else if (child instanceof TFolder) files.push(...this.collectMarkdownFiles(child));
 		}
 		return files;
 	}
@@ -398,14 +416,32 @@ export class ColorCoderManager {
 	}
 
 	/**
+	 * Scan markdown files in a specific folder (board range) and return property stats.
+	 * Used to gather pre-existing properties when creating a new board.
+	 */
+	async getFolderPropertyStats(folderPath: string, fieldNames?: FieldNames): Promise<PropertyStat[]> {
+		const folder = this.getFolder(folderPath);
+		if (!folder) return [];
+		const files = this.collectMarkdownFiles(folder).filter(
+			(f: TFile) => !f.path.startsWith(`${this.app.vault.configDir}/`) && !this.isBoardFile(f)
+		);
+		return this.getPropertyStats(files, fieldNames);
+	}
+
+	/**
 	 * Scan every markdown file in the vault (excluding .obsidian) and report
 	 * each property's usage count, distinct non-empty values, and inferred
 	 * type. Powers the Settings properties table so all *existing* properties
 	 * can be typed, not just the ones already in the schema.
 	 */
-	async getVaultPropertyStats(fieldNames?: FieldNames): Promise<
-		{ key: string; count: number; values: string[]; type: string }[]
-	> {
+	async getVaultPropertyStats(fieldNames?: FieldNames): Promise<PropertyStat[]> {
+		const files = (this.app.vault.getMarkdownFiles?.() ?? []).filter(
+			(f: TFile) => !f.path.startsWith(`${this.app.vault.configDir}/`) && !this.isBoardFile(f)
+		);
+		return this.getPropertyStats(files, fieldNames);
+	}
+
+	private async getPropertyStats(files: TFile[], fieldNames?: FieldNames): Promise<PropertyStat[]> {
 		const timestampFields = new Set([
 			fieldNames?.createdAt ?? this.settings?.createdAtFieldName ?? 'Created At',
 			fieldNames?.updatedAt ?? this.settings?.updatedAtFieldName ?? 'Updated At',
@@ -414,38 +450,34 @@ export class ColorCoderManager {
 			string,
 			{ key: string; count: number; values: Set<string>; type: string }
 		>();
-		const files = (this.app.vault.getMarkdownFiles?.() ?? []).filter(
-			(f: TFile) => !f.path.includes('/.obsidian/') && !this.isBoardFile(f)
-		);
 
-		const noteValue = (value: unknown): string => {
-			if (Array.isArray(value)) return value.filter(v => v !== '' && v !== null && v !== undefined).map(String).join(', ');
-			if (value === null || value === undefined || value === '') return '';
-			return String(value);
+		const addValues = (target: Set<string>, value: unknown) => {
+			if (Array.isArray(value)) {
+				for (const v of value) {
+					if (v === null || v === undefined || v === '') continue;
+					target.add(valueToString(v));
+				}
+				return;
+			}
+			if (value === null || value === undefined || value === '') return;
+			target.add(valueToString(value));
 		};
-
-		const inferType = (value: unknown): string => inferPropertyType(value);
 
 		const processFrontmatter = (fm: Record<string, unknown>) => {
 			for (const [key, value] of Object.entries(fm)) {
 				if (key.startsWith('_')) continue;
 				if (HALLUCINATED_KEYS.has(key)) continue;
 				if (timestampFields.has(key)) continue;
-				const str = noteValue(value);
 				const entry = stats.get(key) ?? { key, count: 0, values: new Set<string>(), type: 'text' };
 				entry.count += 1;
-				if (str) entry.values.add(str);
-				// Upgrade to the most specific observed type (checkbox/number
-				// beat text, datetime beats date), same priority as Obsidian.
-				const t = inferType(value);
+				addValues(entry.values, value);
+				const t = inferPropertyType(value);
 				if (t === 'datetime' || (t === 'date' && entry.type !== 'datetime')) entry.type = t;
 				else if ((t === 'checkbox' || t === 'number' || t === 'multiselect') && entry.type === 'text') entry.type = t;
 				stats.set(key, entry);
 			}
 		};
 
-		// Fast path: Obsidian's metadata cache already parsed every file's
-		// frontmatter, so we avoid reading each file from disk (the slow part).
 		const cache = this.app.metadataCache;
 		if (cache?.getFileCache) {
 			for (const file of files) {
@@ -457,22 +489,12 @@ export class ColorCoderManager {
 				}
 			}
 		} else {
-			// Fallback (tests / no cache): read files in parallel.
 			await Promise.all(files.map(async (file: TFile) => {
 				try {
 					const content = await this.app.vault.read(file);
-					const match = content.match(/^---\n([\s\S]*?)\n---/);
-					if (!match) return;
-					const fm: Record<string, unknown> = {};
-					for (const line of match[1].split('\n')) {
-						const colonIndex = line.indexOf(':');
-						if (colonIndex <= 0) continue;
-						const key = line.slice(0, colonIndex).trim();
-						if (key.startsWith('_')) continue;
-						if (HALLUCINATED_KEYS.has(key)) continue;
-						fm[key] = parseScalar(line.slice(colonIndex + 1).trim());
-					}
-					processFrontmatter(fm);
+					const block = parseFrontmatterBlock(content);
+					if (!block) return;
+					processFrontmatter(block.data);
 				} catch {
 					// skip unreadable files
 				}
@@ -594,76 +616,53 @@ function emptySettings(): PluginSettings {
 function isEmptyValue(value: unknown): boolean {
 	if (value === undefined || value === null || value === '') return true;
 	if (Array.isArray(value)) return value.length === 0;
-	if (typeof value === 'object') return Object.keys(value as object).length === 0;
+	if (typeof value === 'object') return Object.keys(value).length === 0;
 	return false;
 }
 
-/** Escape a string for use inside a RegExp literal. */
-function escapeRegExp(s: string): string {
-	return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-// Board config is stored as frontmatter on the board file. `ccBoard` marks the
-// file as a board so it stays recognizable even when its name no longer matches
-// the global database file name.
 export function serializeBoardConfig(config: BoardConfig): string {
-	const lines = ['---'];
-	lines.push('ccBoard: true');
-	lines.push(`schema: ${JSON.stringify(config.schema)}`);
-	lines.push(`views: ${JSON.stringify(config.views)}`);
-	if (config.pageSize !== undefined) lines.push(`pageSize: ${config.pageSize}`);
-	if (config.colorGroupPanels !== undefined) lines.push(`colorGroupPanels: ${config.colorGroupPanels}`);
-	if (config.cardFontSize !== undefined) lines.push(`cardFontSize: ${config.cardFontSize}`);
-	if (config.compactMode !== undefined) lines.push(`compactMode: ${config.compactMode}`);
-	if (config.createdAtFieldName) lines.push(`createdAtFieldName: ${JSON.stringify(config.createdAtFieldName)}`);
-	if (config.updatedAtFieldName) lines.push(`updatedAtFieldName: ${JSON.stringify(config.updatedAtFieldName)}`);
-	if (config.colorRules) lines.push(`colorRules: ${JSON.stringify(config.colorRules)}`);
-	lines.push('---');
-	return lines.join('\n');
+	const frontmatter: Record<string, unknown> = {
+		ccBoard: true,
+		schema: config.schema,
+		views: config.views,
+	};
+	if (config.pageSize !== undefined) frontmatter.pageSize = config.pageSize;
+	if (config.colorGroupPanels !== undefined) frontmatter.colorGroupPanels = config.colorGroupPanels;
+	if (config.cardFontSize !== undefined) frontmatter.cardFontSize = config.cardFontSize;
+	if (config.compactMode !== undefined) frontmatter.compactMode = config.compactMode;
+	if (config.createdAtFieldName) frontmatter.createdAtFieldName = config.createdAtFieldName;
+	if (config.updatedAtFieldName) frontmatter.updatedAtFieldName = config.updatedAtFieldName;
+	if (config.colorRules) frontmatter.colorRules = config.colorRules;
+	return stringifyFrontmatterObject(frontmatter);
 }
 
-export async function deserializeBoardConfig(vault: any, file: TFile): Promise<BoardConfig> {
-	return Promise.resolve(vault.cachedRead(file)).then((content: string) => {
-		const match = content.match(/^---\n([\s\S]*?)\n---/);
-		if (!match) return DEFAULT_BOARD_CONFIG;
-		try {
-			const schema = extractJsonValue(match[1], 'schema');
-			const views = extractJsonValue(match[1], 'views');
-			const pageSize = extractJsonValue(match[1], 'pageSize');
-			const colorGroupPanels = extractJsonValue(match[1], 'colorGroupPanels');
-			const cardFontSize = extractJsonValue(match[1], 'cardFontSize');
-			const compactMode = extractJsonValue(match[1], 'compactMode');
-			const createdAtFieldName = extractJsonValue(match[1], 'createdAtFieldName');
-			const updatedAtFieldName = extractJsonValue(match[1], 'updatedAtFieldName');
-			const colorRules = extractJsonValue(match[1], 'colorRules');
-			return {
-				schema: Array.isArray(schema) ? schema : [],
-				views: Array.isArray(views) ? views : [],
-				pageSize: typeof pageSize === 'number' ? pageSize : undefined,
-				colorGroupPanels: typeof colorGroupPanels === 'boolean' ? colorGroupPanels : undefined,
-				cardFontSize: typeof cardFontSize === 'number' ? cardFontSize : undefined,
-				compactMode: typeof compactMode === 'boolean' ? compactMode : undefined,
-				createdAtFieldName: typeof createdAtFieldName === 'string' ? createdAtFieldName : undefined,
-				updatedAtFieldName: typeof updatedAtFieldName === 'string' ? updatedAtFieldName : undefined,
-				colorRules: Array.isArray(colorRules) ? colorRules : undefined,
-			};
-		} catch {
-			return DEFAULT_BOARD_CONFIG;
-		}
-	});
-}
-
-function extractJsonValue(frontmatter: string, key: string): unknown {
-	const match = frontmatter.match(new RegExp(`^${key}:\\s*(.+)$`, 'm'));
-	if (!match) return null;
-	const raw = match[1].trim();
-	if (raw === '[]') return [];
-	if (raw === 'null' || raw === '~') return null;
-	// JSON.parse handles quoted strings (e.g. "created At"), numbers, booleans.
-	// Bare values (unquoted strings) fall back to the raw text.
+export async function deserializeBoardConfig(vault: Vault, file: TFile): Promise<BoardConfig> {
+	const content = await vault.cachedRead(file);
 	try {
-		return JSON.parse(raw);
+		const block = parseFrontmatterBlock(content);
+		if (!block) return DEFAULT_BOARD_CONFIG;
+		const fm = block.data;
+		const schema = isUnknownArray(fm.schema) ? (fm.schema as BoardConfig['schema']) : [];
+		const views = isUnknownArray(fm.views) ? (fm.views as BoardConfig['views']) : [];
+		const pageSize = fm.pageSize;
+		const colorGroupPanels = fm.colorGroupPanels;
+		const cardFontSize = fm.cardFontSize;
+		const compactMode = fm.compactMode;
+		const createdAtFieldName = fm.createdAtFieldName;
+		const updatedAtFieldName = fm.updatedAtFieldName;
+		const colorRules = isUnknownArray(fm.colorRules) ? (fm.colorRules as BoardConfig['colorRules']) : undefined;
+		return {
+			schema,
+			views,
+			pageSize: typeof pageSize === 'number' ? pageSize : undefined,
+			colorGroupPanels: typeof colorGroupPanels === 'boolean' ? colorGroupPanels : undefined,
+			cardFontSize: typeof cardFontSize === 'number' ? cardFontSize : undefined,
+			compactMode: typeof compactMode === 'boolean' ? compactMode : undefined,
+			createdAtFieldName: typeof createdAtFieldName === 'string' ? createdAtFieldName : undefined,
+			updatedAtFieldName: typeof updatedAtFieldName === 'string' ? updatedAtFieldName : undefined,
+			colorRules,
+		};
 	} catch {
-		return raw;
+		return DEFAULT_BOARD_CONFIG;
 	}
 }

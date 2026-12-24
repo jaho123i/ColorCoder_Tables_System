@@ -1,31 +1,25 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { TaskFileManager } from '../core/task-file-manager';
+import { TaskFileManager, findFileNameCollisionInFolder, nextAvailableTaskFileName, sanitizeFileName } from '../core/task-file-manager';
 import { PluginSettings } from '../types/plugin-settings';
+import { App, TFile, TFolder, Vault, parseYaml } from 'obsidian';
+import { TaskFileSchema } from '../types/task-schema';
+import { buildDuplicateFileConfirmation } from '../modals/QuickAddModal';
 
-class MockTFile {
-	path: string;
-	name: string;
-	extension: string;
-	parent: MockTFolder | null;
-
+class MockTFile extends TFile {
 	constructor(path: string) {
+		super();
+		const name = path.split('/').pop() || '';
 		this.path = path;
-		this.name = path.split('/').pop() || '';
-		this.extension = this.name.split('.').pop() || '';
-		this.parent = null;
+		this.name = name;
+		this.extension = name.split('.').pop() || '';
 	}
 }
 
-class MockTFolder {
-	path: string;
-	name: string;
-	parent: MockTFolder | null;
-	children: (MockTFile | MockTFolder)[];
-
+class MockTFolder extends TFolder {
 	constructor(path: string) {
+		super();
 		this.path = path;
 		this.name = path.split('/').pop() || '';
-		this.parent = null;
 		this.children = [];
 	}
 }
@@ -40,6 +34,9 @@ const createMockApp = () => {
 	};
 	return {
 		vault,
+		fileManager: {
+			trashFile: vi.fn(),
+		},
 		workspace: {
 			getActiveFile: vi.fn(),
 		},
@@ -58,7 +55,7 @@ describe('TaskFileManager', () => {
 
 	beforeEach(() => {
 		mockApp = createMockApp();
-		manager = new TaskFileManager({ app: mockApp as any, settings: mockSettings });
+		manager = new TaskFileManager({ app: mockApp as unknown as App, settings: mockSettings });
 	});
 
 	describe('parseFrontmatter', () => {
@@ -116,7 +113,7 @@ describe('TaskFileManager', () => {
 			const result = await manager.updateTask('Poprawic CV i wyslac p. Marzenie.md', { priority: 'high' });
 
 			expect(result.success).toBe(true);
-			const modifiedContent = mockApp.vault.modify.mock.calls[0][1];
+			const modifiedContent = mockApp.vault.modify.mock.calls[0][1] as string;
 			expect(modifiedContent).toContain('Status: "07.2026"');
 			// `!!!` is a YAML tag indicator — it must be quoted on write or it
 			// would be read back as a tag, not the priority value.
@@ -190,6 +187,26 @@ describe('TaskFileManager', () => {
 			return { mockFolder, mockFile };
 		};
 
+		const mockRoundTripSetup = () => {
+			const mockFolder = new MockTFolder('folder');
+			const files = new Map<string, MockTFile>();
+			const contents = new Map<string, string>();
+			mockApp.vault.getAbstractFileByPath.mockImplementation((path: string) =>
+				path === 'folder' ? mockFolder : files.get(path) ?? null
+			);
+			mockApp.vault.create.mockImplementation(async (path: string, content: string) => {
+				const file = new MockTFile(path);
+				files.set(path, file);
+				contents.set(path, content);
+				return file;
+			});
+			mockApp.vault.read.mockImplementation(async (file: TFile) => contents.get(file.path) ?? '');
+			mockApp.vault.modify.mockImplementation(async (file: TFile, content: string) => {
+				contents.set(file.path, content);
+			});
+			return { files, contents };
+		};
+
 		it('creates task with only meaningful fields', async () => {
 			mockCreateSetup();
 
@@ -225,7 +242,7 @@ describe('TaskFileManager', () => {
 			const callArgs = mockApp.vault.create.mock.calls[0];
 			expect(callArgs[1]).toContain('status: done');
 			expect(callArgs[1]).toContain('priority: high');
-			expect(callArgs[1]).toContain('dueDate: 2026-08-03');
+			expect(callArgs[1]).toContain('dueDate: "2026-08-03"');
 			// Empty tags array is omitted.
 			expect(callArgs[1]).not.toContain('tags:');
 		});
@@ -244,6 +261,37 @@ describe('TaskFileManager', () => {
 			expect(mockApp.vault.create).not.toHaveBeenCalled();
 		});
 
+		it('detects case-only duplicate names and skips them when proposing a suffix', async () => {
+			const mockFolder = new MockTFolder('folder');
+			const existing = new MockTFile('folder/Test Task.md');
+			const existingSuffix = new MockTFile('folder/test task (1).md');
+			mockFolder.children = [existing, existingSuffix];
+			mockApp.vault.getAbstractFileByPath.mockImplementation((path: string) =>
+				path === 'folder' ? mockFolder : null
+			);
+			mockApp.vault.create.mockImplementation(async (path: string) => {
+				const file = new MockTFile(path);
+				mockFolder.children.push(file);
+				return file;
+			});
+
+			const first = await manager.createTask('folder', { title: 'Test Task' });
+			expect(first.success).toBe(false);
+			expect(first.conflict).toBe(true);
+			expect(mockApp.vault.create).not.toHaveBeenCalled();
+
+			const proposed = nextAvailableTaskFileName('Test Task', mockFolder, 'folder', mockApp.vault as unknown as Vault);
+			expect(proposed).toBe('Test Task (2).md');
+
+			const retry = await manager.createTask('folder', { title: 'Test Task' }, { fileName: proposed });
+			expect(retry.success).toBe(true);
+			const createdPath = mockApp.vault.create.mock.calls[0][0] as string;
+			const createdContent = mockApp.vault.create.mock.calls[0][1] as string;
+			expect(createdPath).toBe('folder/Test Task (2).md');
+			expect(createdContent).toContain('title: Test Task');
+			expect(createdContent).not.toContain('Test Task (2)');
+		});
+
 		it('returns error for non-existent folder', async () => {
 			mockApp.vault.getAbstractFileByPath.mockReturnValue(null);
 
@@ -251,6 +299,182 @@ describe('TaskFileManager', () => {
 
 			expect(result.success).toBe(false);
 			expect(result.error?.message).toContain('Folder not found');
+		});
+
+		it('preserves non-ASCII titles in the filename and the stored title', async () => {
+			const { files } = mockRoundTripSetup();
+			const titles = [
+				'Zażółć gęślą jaźń ĄĘĆŁŃÓŚŹŻ',
+				'Café über naïve résumé',
+				'Задача по ремонту',
+				'Εργασία κρίσιμη',
+				'项目任务管理',
+			];
+			for (const title of titles) {
+				const result = await manager.createTask('folder', { title });
+				expect(result.success).toBe(true);
+				const path = `folder/${title}.md`;
+				expect(files.has(path)).toBe(true);
+				const read = await manager.readTask(path);
+				expect(read.success).toBe(true);
+				expect(read.data?.title).toBe(title);
+				expect(read.data?._title).toBe(title);
+			}
+		});
+
+		it('strips forbidden characters from the filename but keeps them in the stored title', async () => {
+			const { files, contents } = mockRoundTripSetup();
+			const title = 'Zażółć: ważne?';
+			const result = await manager.createTask('folder', { title });
+			expect(result.success).toBe(true);
+			expect(files.has('folder/Zażółć ważne.md')).toBe(true);
+			const read = await manager.readTask('folder/Zażółć ważne.md');
+			expect(read.data?.title).toBe(title);
+			expect(read.data?._title).toBe(title);
+			expect(contents.get('folder/Zażółć ważne.md')).toContain('title: "Zażółć: ważne?"');
+		});
+
+		it('strips control characters from the filename but keeps the stored title intact', async () => {
+			const { files } = mockRoundTripSetup();
+			const title = 'Zażółć\tgęślą';
+			const result = await manager.createTask('folder', { title });
+			expect(result.success).toBe(true);
+			expect(files.has('folder/Zażółćgęślą.md')).toBe(true);
+			const read = await manager.readTask('folder/Zażółćgęślą.md');
+			expect(read.data?._title).toBe(title);
+		});
+
+		it('keeps the collision suffix on the filename but preserves the stored title', async () => {
+			const { files, contents } = mockRoundTripSetup();
+			const first = await manager.createTask('folder', { title: 'Duplicate task' });
+			expect(first.success).toBe(true);
+			expect(contents.get('folder/Duplicate task.md')).not.toContain('title:');
+
+			const second = await manager.createTask('folder', { title: 'Duplicate task' }, { fileName: 'Duplicate task (1).md' });
+			expect(second.success).toBe(true);
+			expect(files.has('folder/Duplicate task (1).md')).toBe(true);
+
+			const created = contents.get('folder/Duplicate task (1).md') ?? '';
+			expect(created).toContain('title: Duplicate task');
+			expect(created).not.toContain('title: Duplicate task (1)');
+
+			const readFirst = await manager.readTask('folder/Duplicate task.md');
+			const readSecond = await manager.readTask('folder/Duplicate task (1).md');
+			expect(readFirst.data?._title).toBe('Duplicate task');
+			expect(readSecond.data?._title).toBe('Duplicate task');
+		});
+
+		it('combines the collision suffix with non-ASCII titles without altering the task name', async () => {
+			const { files } = mockRoundTripSetup();
+			const title = 'Zażółć gęślą jaźń';
+			const first = await manager.createTask('folder', { title });
+			expect(first.success).toBe(true);
+			const second = await manager.createTask('folder', { title }, { fileName: `${title} (1).md` });
+			expect(second.success).toBe(true);
+			expect(files.has(`folder/${title} (1).md`)).toBe(true);
+
+			const readFirst = await manager.readTask(`folder/${title}.md`);
+			const readSecond = await manager.readTask(`folder/${title} (1).md`);
+			expect(readFirst.data?._title).toBe(title);
+			expect(readSecond.data?._title).toBe(title);
+		});
+
+		it('round-trips titles with YAML special characters through create, read, update, and read', async () => {
+			const titles = [
+				'"TE', 'TE"', '"quoted"', "'a'", "O'Brien", 'a\\b', 'a: b', 'end:', '#tag', 'foo #bar',
+				'[x]', '{y}', '|', '>', '!', '&', '*', '%', '@', '`', '- item',
+				'line1\nline2', 'Zażółć "c: d" \'e\'',
+			];
+			for (let i = 0; i < titles.length; i++) {
+				const title = titles[i];
+				const { contents } = mockRoundTripSetup();
+				const fileName = `title-${i}.md`;
+				const path = `folder/${fileName}`;
+				const created = await manager.createTask('folder', { title }, { fileName });
+				expect(created.success).toBe(true);
+				const raw = contents.get(path) ?? '';
+				expect(raw.startsWith('---\n')).toBe(true);
+				const match = raw.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+				expect(match).not.toBeNull();
+				const parsed = parseYaml(match ? match[1] : '') as Record<string, unknown>;
+				expect(parsed.title).toBe(title);
+				const firstRead = await manager.readTask(path);
+				expect(firstRead.success).toBe(true);
+				expect(firstRead.data?.title).toBe(title);
+				expect(firstRead.data?._title).toBe(title);
+
+				const updated = await manager.updateTask(path, { status: 'done' });
+				expect(updated.success).toBe(true);
+				const rawUpdated = contents.get(path) ?? '';
+				expect(rawUpdated.startsWith('---\n')).toBe(true);
+				const updatedMatch = rawUpdated.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+				expect(updatedMatch).not.toBeNull();
+				const parsedUpdated = parseYaml(updatedMatch ? updatedMatch[1] : '') as Record<string, unknown>;
+				expect(parsedUpdated.title).toBe(title);
+				const secondRead = await manager.readTask(path);
+				expect(secondRead.success).toBe(true);
+				expect(secondRead.data?.title).toBe(title);
+				expect(secondRead.data?.status).toBe('done');
+			}
+		});
+
+		it('round-trips custom property names and values with YAML special characters', async () => {
+			const specialValues = [
+				'"TE', 'TE"', '"quoted"', "'a'", "O'Brien", 'a\\b', 'a: b', 'end:', '#tag', 'foo #bar',
+				'[x]', '{y}', '|', '>', '!', '&', '*', '%', '@', '`', '- item',
+				'line1\nline2', 'Zażółć "c: d" \'e\'', 'true', 'false', 'null', '123', '2026-12-24', ' leading', 'trailing ',
+			];
+			const keys = [
+				'Plain Value', 'Colon: Key', 'Quote"Key', "Apostrophe'Key", '#HashKey',
+				'Unicode Zażółć: "Klucz"', 'a\\b key', 'true', '123',
+			];
+			const initial: Record<string, unknown> = { title: 'Custom YAML' };
+			keys.forEach((key, index) => {
+				initial[key] = specialValues[index % specialValues.length];
+			});
+			initial['Select: "status"'] = '"a: b" \\ #tag';
+			initial['List Key: "items"'] = specialValues.slice(0, 15);
+			initial['Empty-safe list'] = ['true', 'false', 'null', '123', 'a: b', 'a\\b', '"quoted"'];
+			const { contents } = mockRoundTripSetup();
+			const created = await manager.createTask('folder', initial, { fileName: 'custom.md' });
+			expect(created.success).toBe(true);
+			const path = 'folder/custom.md';
+			const raw = contents.get(path) ?? '';
+			expect(raw.startsWith('---\n')).toBe(true);
+			const match = raw.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+			expect(match).not.toBeNull();
+			const parsed = parseYaml(match ? match[1] : '') as Record<string, unknown>;
+			for (const [key, value] of Object.entries(initial)) {
+				if (key === 'title') continue;
+				expect(parsed[key]).toEqual(value);
+			}
+			expect(parsed.title).toBe('Custom YAML');
+			const typeMap = { 'Plain Value': 'text', 'Select: "status"': 'select', 'List Key: "items"': 'multiselect' };
+			const read = await manager.readTask(path, typeMap);
+			expect(read.success).toBe(true);
+			for (const [key, value] of Object.entries(initial)) {
+				if (key === 'title') continue;
+				expect(read.data?.[key]).toEqual(value);
+			}
+			expect(read.data?.title).toBe('Custom YAML');
+
+			const updatedValue = '"updated: [x] \\ #tag"';
+			const updated = await manager.updateTask(path, { 'Plain Value': updatedValue });
+			expect(updated.success).toBe(true);
+			const rawUpdated = contents.get(path) ?? '';
+			expect(rawUpdated.startsWith('---\n')).toBe(true);
+			const updatedMatch = rawUpdated.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+			expect(updatedMatch).not.toBeNull();
+			const parsedUpdated = parseYaml(updatedMatch ? updatedMatch[1] : '') as Record<string, unknown>;
+			expect(parsedUpdated['Plain Value']).toBe(updatedValue);
+			expect(parsedUpdated.title).toBe('Custom YAML');
+			expect(parsedUpdated['Select: "status"']).toBe('"a: b" \\ #tag');
+			expect(parsedUpdated['List Key: "items"']).toEqual(specialValues.slice(0, 15));
+			const readUpdated = await manager.readTask(path, typeMap);
+			expect(readUpdated.success).toBe(true);
+			expect(readUpdated.data?.['Plain Value']).toBe(updatedValue);
+			expect(readUpdated.data?.title).toBe('Custom YAML');
+			expect(readUpdated.data?.['List Key: "items"']).toEqual(specialValues.slice(0, 15));
 		});
 	});
 
@@ -265,7 +489,7 @@ describe('TaskFileManager', () => {
 
 			expect(result.success).toBe(true);
 			expect(mockApp.vault.modify).toHaveBeenCalled();
-			const modifiedContent = mockApp.vault.modify.mock.calls[0][1];
+			const modifiedContent = mockApp.vault.modify.mock.calls[0][1] as string;
 			expect(modifiedContent).toContain('status: done');
 			expect(modifiedContent).toContain('priority: high');
 			expect(modifiedContent).toContain('Updated At:');
@@ -276,12 +500,12 @@ describe('TaskFileManager', () => {
 		it('moves file to trash', async () => {
 			const mockFile = new MockTFile('test.md');
 			mockApp.vault.getAbstractFileByPath.mockReturnValue(mockFile);
-			mockApp.vault.trash.mockResolvedValue(undefined);
+			mockApp.fileManager.trashFile.mockResolvedValue(undefined);
 
 			const result = await manager.deleteTask('test.md');
 
 			expect(result.success).toBe(true);
-			expect(mockApp.vault.trash).toHaveBeenCalledWith(mockFile, true);
+			expect(mockApp.fileManager.trashFile).toHaveBeenCalledWith(mockFile);
 		});
 	});
 
@@ -302,7 +526,7 @@ describe('TaskFileManager', () => {
 			expect(result.success).toBe(true);
 			expect(result.data).toBe(1);
 			expect(mockApp.vault.modify).toHaveBeenCalledTimes(1);
-			const modifiedContent = mockApp.vault.modify.mock.calls[0][1];
+			const modifiedContent = mockApp.vault.modify.mock.calls[0][1] as string;
 			expect(modifiedContent).not.toContain('status:');
 			expect(modifiedContent).toContain('title: A');
 		});
@@ -343,7 +567,7 @@ describe('TaskFileManager', () => {
 				{ id: '2', title: 'Task 2', status: 'done', priority: 'low', count: 10, tags: ['c'] },
 			];
 
-			const schema = manager.inferSchemaFromTasks(tasks as any);
+			const schema = manager.inferSchemaFromTasks(tasks as unknown as TaskFileSchema[]);
 
 			expect(schema.id).toBe('number'); // numeric strings are inferred as numbers
 			expect(schema.title).toBe('string');
@@ -359,9 +583,56 @@ describe('TaskFileManager', () => {
 				{ id: '2', value: 123 },
 			];
 
-			const schema = manager.inferSchemaFromTasks(tasks as any);
+			const schema = manager.inferSchemaFromTasks(tasks as unknown as TaskFileSchema[]);
 
 			expect(schema.value).toBe('mixed');
 		});
+	});
+});
+
+describe('duplicate file confirmation', () => {
+	it('shows the real existing filename while proposing based on the entered title', () => {
+		const mockApp = createMockApp();
+		const folder = new MockTFolder('folder');
+		const existing = new MockTFile('folder/existing.md');
+		folder.children = [existing];
+		mockApp.vault.getAbstractFileByPath.mockReturnValue(null);
+
+		const candidate = sanitizeFileName('EXISTING');
+		const existingFile = findFileNameCollisionInFolder(folder, `${candidate}.md`);
+		expect(existingFile).toBe(existing);
+		expect(existingFile?.name).toBe('existing.md');
+
+		const proposed = nextAvailableTaskFileName(candidate, folder, 'folder', mockApp.vault as unknown as Vault);
+		expect(proposed).toBe('EXISTING (1).md');
+
+		const message = buildDuplicateFileConfirmation('EXISTING', existingFile ? existingFile.name : '', proposed);
+		expect(message).toContain('A file named "existing.md" already exists in this folder.');
+		expect(message).toContain('Create the file as "EXISTING (1).md" instead?');
+		expect(message).toContain('The task name stays "EXISTING".');
+		expect(message).not.toContain('A file named "EXISTING.md"');
+	});
+});
+
+describe('sanitizeFileName', () => {
+	it('keeps Unicode letters and diacritics across scripts', () => {
+		expect(sanitizeFileName('Zażółć gęślą jaźń ĄĘĆŁŃÓŚŹŻ')).toBe('Zażółć gęślą jaźń ĄĘĆŁŃÓŚŹŻ');
+		expect(sanitizeFileName('Café über naïve')).toBe('Café über naïve');
+		expect(sanitizeFileName('Задача по ремонту')).toBe('Задача по ремонту');
+		expect(sanitizeFileName('Εργασία κρίσιμη')).toBe('Εργασία κρίσιμη');
+		expect(sanitizeFileName('项目任务管理')).toBe('项目任务管理');
+	});
+
+	it('strips only filesystem-forbidden and control characters', () => {
+		expect(sanitizeFileName('a/b\\c:d*e?f"g<h>i|j#k^l[m]n')).toBe('abcdefghijklmn');
+		expect(sanitizeFileName('Zażółć\u0000gęślą\u007f')).toBe('Zażółćgęślą');
+		expect(sanitizeFileName('.Leading dots')).toBe('Leading dots');
+		expect(sanitizeFileName('Trailing dots...')).toBe('Trailing dots');
+		expect(sanitizeFileName('???')).toBe('Untitled');
+	});
+
+	it('normalizes decomposed characters to NFC without dropping them', () => {
+		const decomposed = 'Zaz\u0301ol\u0301c\u0301';
+		expect(sanitizeFileName(decomposed)).toBe(decomposed.normalize('NFC'));
 	});
 });

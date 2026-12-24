@@ -1,4 +1,5 @@
 import { TaskFileSchema } from '../types/task-schema';
+import { valueToString } from './value-utils';
 
 export interface VirtualGroup {
 	key: string;
@@ -17,9 +18,9 @@ function normalizeFieldValue(value: unknown): string[] {
 		return ['__ungrouped__'];
 	}
 	if (Array.isArray(value)) {
-		return value.length === 0 ? ['__ungrouped__'] : value.map(String);
+		return value.length === 0 ? ['__ungrouped__'] : value.map(valueToString);
 	}
-	const str = String(value).trim();
+	const str = valueToString(value).trim();
 	return str === '' ? ['__ungrouped__'] : [str];
 }
 

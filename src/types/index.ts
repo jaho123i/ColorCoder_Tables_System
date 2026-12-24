@@ -248,6 +248,12 @@ export const DEFAULT_BOARD_CONFIG: BoardConfig = {
 	views: [DEFAULT_VIEW],
 };
 
+export const DEFAULT_PROPERTY: Omit<ColumnSchema, 'id'> = {
+	name: 'New property',
+	type: 'text',
+	visible: true,
+};
+
 export interface TaskFileSchema {
 	_file: string;
 	_title: string;
@@ -264,7 +270,7 @@ export interface InlineFieldMeta {
 }
 
 export interface NoteRow {
-	_file: any;
+	_file: string;
 	_title: string;
 	_inlineFields?: Record<string, InlineFieldMeta>;
 	[key: string]: unknown;
