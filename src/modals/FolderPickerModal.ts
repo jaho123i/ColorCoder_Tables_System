@@ -31,6 +31,7 @@ export class FolderPickerModal extends Modal {
 	}
 
 	onOpen(): void {
+		this.modalEl.addClass('cc-modal');
 		const { contentEl } = this;
 		contentEl.empty();
 		contentEl.createEl('h2', { text: this.title });
@@ -42,7 +43,7 @@ export class FolderPickerModal extends Modal {
 
 		for (const folder of this.folders) {
 			const row = contentEl.createDiv({ cls: 'colorcoder-picker-row' });
-			row.createEl('span', { text: folder.path === '/' ? '/' : folder.path });
+			row.createSpan({ text: folder.path === '/' ? '/' : folder.path });
 			row.createEl('small', {
 				text: `${folder.children.filter(c => c instanceof TFolder).length} subfolder(s)`,
 				cls: 'colorcoder-picker-path',
@@ -61,11 +62,13 @@ export class FolderPickerModal extends Modal {
 
 /** Convenience: open the folder picker for board creation. */
 export function openCreateBoardPicker(app: App, createBoard: (folderPath: string) => Promise<void>): void {
-	new FolderPickerModal(app, 'Create ColorCoder board in…', async folderPath => {
-		try {
-			await createBoard(folderPath);
-		} catch (e) {
-			new Notice(String(e));
-		}
+	new FolderPickerModal(app, 'Create ColorCoder board in…', folderPath => {
+		void (async () => {
+			try {
+				await createBoard(folderPath);
+			} catch (e) {
+				new Notice(String(e));
+			}
+		})();
 	}).open();
 }

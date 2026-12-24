@@ -1,30 +1,36 @@
-import { App, PluginSettingTab, Notice } from 'obsidian';
-import { ColumnSchema } from '../types/index';
+import { App, PluginSettingTab, Notice, Setting } from 'obsidian';
+import type { SettingDefinitionItem } from 'obsidian';
+import { ColumnSchema, DEFAULT_PROPERTY } from '../types/index';
 import { renderColorRulesTab, renderPropertiesTab, renderGeneralTab, preserveScroll } from './shared/property-ui';
 import { PromptModal } from '../modals/PromptModal';
 import { ConfirmModal } from '../modals/ConfirmModal';
+import { adoptStatsIntoSchema } from '../core/property-adoption';
+import { removePropertyValue, renamePropertyInColorRules } from '../core/color-coding';
+import type ColorCoderPlugin from '../main';
 
 const DEFAULT_DATABASE_FILE_NAME = 'ColorCoder-board';
 
-const DEFAULT_PROPERTY: Omit<ColumnSchema, 'id'> = {
-	name: 'New property',
-	type: 'text',
-	visible: true,
-};
-
 export class ColorCoderSettingTab extends PluginSettingTab {
-	plugin: any;
+	plugin: ColorCoderPlugin;
 
 	// Settings are split into submenu tabs; Properties holds the *default*
 	// property definitions that new boards inherit.
 	private activeTab: 'general' | 'properties' | 'colors' = 'general';
 
-	constructor(app: App, plugin: any) {
+	constructor(app: App, plugin: ColorCoderPlugin) {
 		super(app, plugin);
 		this.plugin = plugin;
 	}
 
+	getSettingDefinitions(): SettingDefinitionItem[] {
+		return [];
+	}
+
 	display(): void {
+		this.renderSettings();
+	}
+
+	private renderSettings(): void {
 		const { containerEl } = this;
 		// Preserve scroll position across re-renders (e.g. adding a rule),
 		// so the page doesn't jump back to the top. A render error in one tab
@@ -41,7 +47,7 @@ export class ColorCoderSettingTab extends PluginSettingTab {
 	}
 
 	private renderBody(containerEl: HTMLElement): void {
-		containerEl.createEl('h2', { text: 'ColorCoder Tables' });
+		new Setting(containerEl).setName('ColorCoder tables').setHeading();
 
 		// ── Submenu tab bar ─────────────────────────────────────
 		const tabs = containerEl.createDiv({ cls: 'cc-settings-tabs' });
@@ -54,12 +60,12 @@ export class ColorCoderSettingTab extends PluginSettingTab {
 			if (suffix) btn.createSpan({ text: suffix, cls: 'cc-tab-suffix' });
 			btn.addEventListener('click', () => {
 				this.activeTab = id;
-				this.display();
+				this.renderSettings();
 			});
 		};
 		renderTabButton('general', 'General', '(default)');
 		renderTabButton('properties', 'Properties', '(default)');
-		renderTabButton('colors', 'Color Rules', '(default)');
+		renderTabButton('colors', 'Color rules', '(default)');
 
 		if (this.activeTab === 'general') this.renderGeneralTab(containerEl);
 		else if (this.activeTab === 'properties') this.renderPropertiesTab(containerEl);
@@ -158,7 +164,7 @@ export class ColorCoderSettingTab extends PluginSettingTab {
 				}
 				await this.plugin.saveSettings();
 				new Notice(`"${currentName}" renamed to "${newName}" for new tasks`);
-				this.display();
+				this.renderSettings();
 			}
 		).open();
 	}
@@ -178,7 +184,7 @@ export class ColorCoderSettingTab extends PluginSettingTab {
 				onToggleHide: (prop) => {
 					prop.excluded = !prop.excluded;
 					void this.plugin.saveSettings();
-					this.display();
+					this.renderSettings();
 				},
 				onRemove: (prop) => {
 					this.plugin.settings.defaultBoardConfig.schema =
@@ -191,18 +197,35 @@ export class ColorCoderSettingTab extends PluginSettingTab {
 					];
 					void this.plugin.saveSettings();
 					void manager?.deletePropertyVaultWide(prop.id);
-					this.display();
+					this.renderSettings();
+				},
+				onRemoveOption: (prop, value) => {
+					const settings = this.plugin.settings;
+					if (!settings) return;
+					settings.colorRules = removePropertyValue(settings.colorRules, prop.id, value);
+					void this.plugin.saveSettings();
+					this.renderSettings();
+				},
+				onAddOption: () => {
+					this.renderSettings();
+				},
+				onPropertyRename: (oldId, newId) => {
+					const settings = this.plugin.settings;
+					if (!settings) return;
+					settings.colorRules = renamePropertyInColorRules(settings.colorRules ?? [], oldId, newId);
+					this.renderSettings();
 				},
 				onAdd: () => {
 					const newProp: ColumnSchema = {
 						...DEFAULT_PROPERTY,
 						id: `prop-${Date.now()}`,
+						name: 'New property',
 					};
 					this.plugin.settings.defaultBoardConfig.schema.push(newProp);
 					void this.plugin.saveSettings();
-					this.display();
+					this.renderSettings();
 				},
-				refresh: () => this.display(),
+				refresh: () => this.renderSettings(),
 				autoFields: {
 					createdAt: {
 						enabled: this.plugin.settings?.autoUpdateCreatedAt !== false,
@@ -234,31 +257,10 @@ export class ColorCoderSettingTab extends PluginSettingTab {
 			};
 			void manager.getVaultPropertyStats(fieldNames).then(async (stats: { key: string; count: number; values: string[]; type: string }[]) => {
 				const schema: ColumnSchema[] = this.plugin.settings?.defaultBoardConfig?.schema ?? [];
-				const existing = new Set(schema.map(p => p.id));
-				const excluded = new Set(this.plugin.settings?.excludedProperties ?? []);
-				let changed = false;
-				for (const stat of stats) {
-					if (existing.has(stat.key)) continue;
-					if (excluded.has(stat.key)) continue;
-const adoptedType: ColumnSchema['type'] =
-					stat.type === 'checkbox' ? 'checkbox'
-					: stat.type === 'number' ? 'number'
-					: stat.type === 'date' || stat.type === 'datetime' ? 'date'
-					: stat.type === 'multiselect' ? 'multiselect'
-					: 'text';
-				schema.push({
-					...DEFAULT_PROPERTY,
-					id: stat.key,
-					name: stat.key,
-					type: adoptedType,
-					// Date & time is one type now — a datetime value just sets the
-					// "Include time" flag on the merged Date type.
-					withTime: stat.type === 'datetime' ? true : undefined,
-				});
-					changed = true;
-				}
-				if (changed) {
-					this.plugin.settings.defaultBoardConfig.schema = schema;
+				const excluded = new Set<string>(this.plugin.settings?.excludedProperties ?? []);
+				const adopted = adoptStatsIntoSchema(stats, schema, excluded);
+				if (adopted.length !== schema.length) {
+					this.plugin.settings.defaultBoardConfig.schema = adopted;
 					await this.plugin.saveSettings();
 				}
 				render(stats);
@@ -273,12 +275,12 @@ const adoptedType: ColumnSchema['type'] =
 		// Same look as the Customize modal's Apply button (mod-cta in a
 		// modal-button-container bar) so the two surfaces feel identical.
 		const bar = containerEl.createDiv({ cls: 'cc-apply-bar modal-button-container' });
-		const btn = bar.createEl('button', { text: 'Apply to ALL boards', cls: 'mod-cta' });
+		const btn = bar.createEl('button', { text: 'Apply to all boards', cls: 'mod-cta' });
 		btn.addEventListener('click', () => {
 			const count = this.plugin.manager?.getAllBoards?.().length ?? 0;
 			new ConfirmModal(
 				this.app,
-				'Apply to ALL boards?',
+				'Apply to all boards?',
 				`Override ${count} board${count === 1 ? '' : 's'} with these plugin defaults (schema, view, per-board settings and color rules)? Their current settings will be lost.`,
 				async () => {
 					const n = await this.plugin.manager?.applyDefaultsToAllBoards();
@@ -302,9 +304,14 @@ const adoptedType: ColumnSchema['type'] =
 			rules: settings?.colorRules ?? [],
 			properties: settings?.defaultBoardConfig?.schema ?? [],
 			onChange: () => this.plugin.saveSettings(),
-			refresh: () => this.display(),
+			refresh: () => this.renderSettings(),
 			seedDefaults: true,
 			description: 'Default color rules for NEW boards (existing boards keep their own rules). Cards are colored by the first matching rule (highest priority first). The built-in priority defaults below are the source of the Priority color coding — they are used until you edit, remove, or add your own rules.',
+		});
+
+		const actions = containerEl.createDiv({ cls: 'cc-rule-add' });
+		actions.createEl('button', { text: 'Re-run setup wizard' }).addEventListener('click', () => {
+			this.plugin.reopenOnboarding?.();
 		});
 
 		this.renderApplyBar(containerEl);

@@ -1,7 +1,9 @@
 import { App, Modal, Notice, TFile } from 'obsidian';
 import { ColumnSchema } from '../types/index';
 import { TaskFileSchema } from '../types/task-schema';
+import type { ColorCoderManager } from '../core/ColorCoderManager';
 import { normalizePropertyValue } from '../core/property-types';
+import { valueToString } from '../core/value-utils';
 
 /**
  * Minimal value picker opened by clicking a property pill on a board card:
@@ -13,7 +15,7 @@ export class FieldValueModal extends Modal {
 
 	constructor(
 		app: App,
-		private manager: any,
+		private manager: ColorCoderManager,
 		private boardFile: TFile | null,
 		private task: TaskFileSchema,
 		private prop: ColumnSchema
@@ -31,8 +33,10 @@ export class FieldValueModal extends Modal {
 		const current = this.task[key];
 
 		const apply = (value: unknown) => {
+			const boardFile = this.boardFile;
+			if (!boardFile) return;
 			const normalized = normalizePropertyValue(value, this.prop.type);
-			void this.manager?.updateTaskField(this.boardFile, this.task._file, key, normalized)
+			void this.manager.updateTaskField(boardFile, this.task._file, key, normalized)
 				.then((ok: boolean) => { if (!ok) new Notice(`Failed to update ${this.prop.name}`); });
 		};
 		const pick = (value: unknown) => { apply(value); this.close(); };
@@ -55,7 +59,7 @@ export class FieldValueModal extends Modal {
 			}
 			case 'select': {
 				const options = this.prop.options?.map(o => o.value) ?? [];
-				const cur = current === undefined || current === null ? '' : String(current);
+				const cur = current === undefined || current === null ? '' : valueToString(current);
 				for (const v of options) addOption(v, v === cur, () => pick(v));
 				addOption('(none)', cur === '', () => pick(''));
 				return;
@@ -65,7 +69,7 @@ export class FieldValueModal extends Modal {
 				const cur = Array.isArray(current)
 					? current.map(String)
 					: current
-						? String(current).split(',').map(s => s.trim()).filter(Boolean)
+						? valueToString(current).split(',').map(s => s.trim()).filter(Boolean)
 						: [];
 				this.multiselectPicked = new Set(cur);
 				for (const v of options) {
@@ -88,7 +92,7 @@ export class FieldValueModal extends Modal {
 			case 'datetime': {
 				const withTime = this.prop.type === 'datetime' || this.prop.withTime;
 				const input = list.createEl('input', { type: withTime ? 'datetime-local' : 'date', cls: 'cc-value-input' });
-				const cur = current === undefined || current === null ? '' : String(current).replace(' ', 'T');
+				const cur = current === undefined || current === null ? '' : valueToString(current).replace(' ', 'T');
 				// datetime-local needs YYYY-MM-DDTHH:mm; date needs YYYY-MM-DD.
 				input.value = withTime ? cur.slice(0, 16) : cur.slice(0, 10);
 				const commit = () => pick(input.value ? normalizePropertyValue(input.value, withTime ? 'datetime' : 'date') : '');
@@ -98,7 +102,7 @@ export class FieldValueModal extends Modal {
 			}
 			case 'number': {
 				const input = list.createEl('input', { type: 'number', cls: 'cc-value-input' });
-				input.value = current === undefined || current === null ? '' : String(current);
+				input.value = current === undefined || current === null ? '' : valueToString(current);
 				const commit = () => pick(input.value.trim() === '' ? '' : normalizePropertyValue(input.value.trim(), 'number'));
 				input.addEventListener('change', commit);
 				input.addEventListener('keydown', e => { if (e.key === 'Enter') commit(); });
@@ -107,7 +111,7 @@ export class FieldValueModal extends Modal {
 			default: {
 				// text and any unknown types → plain auto-saving input.
 				const input = list.createEl('input', { type: 'text', cls: 'cc-value-input' });
-				input.value = current === undefined || current === null ? '' : String(current);
+				input.value = current === undefined || current === null ? '' : valueToString(current);
 				input.focus();
 				const commit = () => pick(input.value);
 				input.addEventListener('change', commit);

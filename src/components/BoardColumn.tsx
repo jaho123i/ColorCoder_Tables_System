@@ -2,6 +2,7 @@ import * as React from 'react';
 import { setIcon } from 'obsidian';
 import { TaskFileSchema } from '../types/task-schema';
 import { ColorOutput, hexToRgba } from '../core/color-coding';
+import { DropSlot, resolveDropSlotFromPoint, shouldIgnoreClickAfterTouchDrop } from '../core/drop-target';
 import { BoardCard } from './BoardCard';
 
 export interface BoardColumnProps {
@@ -11,8 +12,7 @@ export interface BoardColumnProps {
 	colorFor: (task: TaskFileSchema) => ColorOutput;
 	onCardDragStart: (task: TaskFileSchema, columnId: string, swimlaneId?: string) => (e: React.DragEvent) => void;
 	onCardDragEnd: () => void;
-	onColumnDrop: (columnId: string, beforeTaskFile?: string | null, swimlaneId?: string) => (e: React.DragEvent) => void;
-	onColumnDragOver: (e: React.DragEvent) => void;
+	onColumnDrop: (columnId: string, swimlaneId?: string) => (e: React.DragEvent) => void;
 	onCardClick?: (task: TaskFileSchema) => void;
 	onBodyPreview?: (task: TaskFileSchema) => void;
 	onFieldClick?: (task: TaskFileSchema, field: string) => void;
@@ -29,6 +29,10 @@ export interface BoardColumnProps {
 	swimlaneId?: string;
 	/** Called when a drop occurs in this column, to clear parent swimlane highlight. */
 	onSwimlaneDrop?: () => void;
+	dragIndicator?: DropSlot | null;
+	updateDropTarget?: (slot: DropSlot | null) => void;
+	clearDropIndicator?: () => void;
+	onCardTouchStart?: (task: TaskFileSchema, columnId: string, swimlaneId?: string) => (e: React.TouchEvent) => void;
 }
 
 /** Button that renders an Obsidian icon via setIcon. */
@@ -58,7 +62,6 @@ export const BoardColumn = ({
 	onCardDragStart,
 	onCardDragEnd,
 	onColumnDrop,
-	onColumnDragOver,
 	onCardClick,
 	onBodyPreview,
 	onFieldClick,
@@ -70,20 +73,13 @@ export const BoardColumn = ({
 	color = null,
 	swimlaneId,
 	onSwimlaneDrop,
+	dragIndicator = null,
+	updateDropTarget,
+	clearDropIndicator,
+	onCardTouchStart,
 }: BoardColumnProps) => {
-	// Index of the card the dragged tile is currently hovering over; shows an
-	// insertion indicator where the card will land. null = not hovering a card.
-	const [hoverIndex, setHoverIndex] = React.useState<number | null>(null);
-	// Whether the drag is currently over this column (for pane highlight).
-	const [isDragOver, setIsDragOver] = React.useState(false);
-	// Whether the drag is over the header dropzone (full highlight) vs card dropzones (half highlight).
-	const [isHeaderDragOver, setIsHeaderDragOver] = React.useState(false);
 	// Pagination: show the first `pageSize` cards, with a control to reveal all.
 	const [showAll, setShowAll] = React.useState(false);
-	// Ref to the column body for dropzone event delegation.
-	const columnBodyRef = React.useRef<HTMLDivElement>(null);
-
-	const clearHover = () => setHoverIndex(null);
 
 	const limit = pageSize > 0 ? pageSize : Infinity;
 	const visibleTasks = showAll || !isFinite(limit) ? tasks : tasks.slice(0, limit);
@@ -92,6 +88,14 @@ export const BoardColumn = ({
 	// The toggle stays visible while expanded so the group can be collapsed
 	// again ("Show less") — it must not vanish once showAll is true.
 	const paginated = pageSize > 0 && tasks.length > pageSize;
+
+	const indicatorMatches =
+		dragIndicator !== null &&
+		dragIndicator.columnId === id &&
+		dragIndicator.swimlaneId === (swimlaneId ?? null);
+	const isDragOver = indicatorMatches;
+	const isHeaderDragOver = indicatorMatches && dragIndicator.zone === 'header';
+	const hoverIndex = indicatorMatches && dragIndicator.zone === 'cards' ? dragIndicator.targetIndex : null;
 
 	// Group-panel tint: a faint background wash + the title in the rule color.
 	const panelStyle = colorGroupPanels && color
@@ -104,24 +108,25 @@ export const BoardColumn = ({
 	const handleColumnDragOver = (e: React.DragEvent) => {
 		e.preventDefault();
 		e.dataTransfer.dropEffect = 'move';
-		setIsDragOver(true);
-		onColumnDragOver(e);
+		const slot = resolveDropSlotFromPoint(activeDocument, e.clientX, e.clientY) ?? {
+			columnId: id,
+			swimlaneId: swimlaneId ?? null,
+			targetIndex: visibleTasks.length,
+			beforeTaskFile: null,
+			zone: 'cards' as const,
+		};
+		updateDropTarget?.(slot);
 	};
 
 	const handleColumnDragLeave = (e: React.DragEvent) => {
 		// Only clear when leaving the column entirely (not a child card).
 		if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-			setIsDragOver(false);
-			setIsHeaderDragOver(false);
-			clearHover();
+			clearDropIndicator?.();
 		}
 	};
 
-	// Clear highlight on drop (capture phase fires before child stopPropagation).
 	const handleColumnDropCapture = () => {
-		setIsDragOver(false);
-		setIsHeaderDragOver(false);
-		clearHover();
+		clearDropIndicator?.();
 		onSwimlaneDrop?.();
 	};
 
@@ -129,35 +134,15 @@ export const BoardColumn = ({
 		<div
 			className={`board-column${hidden ? ' is-hidden' : ''}${isDragOver ? ' is-drag-over' : ''}${isDragOver && !isHeaderDragOver ? ' is-drag-over-half' : ''}`}
 			data-column-id={id}
+			data-swimlane-id={swimlaneId}
 			style={panelStyle}
+			onDragOver={handleColumnDragOver}
 			onDragLeave={handleColumnDragLeave}
+			onDropCapture={handleColumnDropCapture}
+			onDrop={e => onColumnDrop(id, swimlaneId)(e)}
 		>
 			{/* Header dropzone: dropping on the header lands at the bottom of the group. */}
-			<div
-				className="board-column-header-dropzone"
-				onDragOver={e => {
-					e.preventDefault();
-					e.dataTransfer.dropEffect = 'move';
-					setHoverIndex(visibleTasks.length);
-					setIsHeaderDragOver(true);
-					// Also trigger column drag handlers for auto-scroll and swimlane highlight
-					handleColumnDragOver(e);
-				}}
-				onDragLeave={e => {
-					if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-						setHoverIndex(null);
-						setIsHeaderDragOver(false);
-						handleColumnDragLeave(e);
-					}
-				}}
-				onDrop={e => {
-					e.stopPropagation();
-					clearHover();
-					setIsHeaderDragOver(false);
-					handleColumnDropCapture();
-					onColumnDrop(id, null, swimlaneId)(e);
-				}}
-			>
+			<div className="board-column-header-dropzone">
 				<header className="board-column-header" style={titleStyle}>
 					<span className="board-column-title">{title}</span>
 					<span className="board-column-header-actions">
@@ -176,29 +161,10 @@ export const BoardColumn = ({
 {!hidden && (
 				<div
 					className="board-column-body"
-					ref={columnBodyRef}
 				>
 					{visibleTasks.length === 0 ? (
 						// Empty column: single dropzone covering the whole body.
-						<div
-							className="board-card-dropzone board-dropzone-empty"
-							onDragOver={e => {
-								e.preventDefault();
-								e.dataTransfer.dropEffect = 'move';
-								setHoverIndex(0);
-								setIsDragOver(true);
-								setIsHeaderDragOver(false);
-							}}
-							onDragLeave={e => {
-								if (!e.currentTarget.contains(e.relatedTarget as Node)) setHoverIndex(null);
-							}}
-							onDrop={e => {
-								e.stopPropagation();
-								clearHover();
-								handleColumnDropCapture();
-								onColumnDrop(id, null, swimlaneId)(e);
-							}}
-						>
+						<div className="board-card-dropzone board-dropzone-empty">
 							{hoverIndex === 0 && <div className="board-drop-indicator" />}
 						</div>
 					) : (
@@ -207,22 +173,8 @@ export const BoardColumn = ({
 								<div
 									key={task._file}
 									className="board-card-dropzone"
-									onDragOver={e => {
-										e.preventDefault();
-										e.dataTransfer.dropEffect = 'move';
-										setHoverIndex(index);
-										setIsDragOver(true);
-										setIsHeaderDragOver(false);
-									}}
-									onDragLeave={e => {
-										if (!e.currentTarget.contains(e.relatedTarget as Node)) setHoverIndex(null);
-									}}
-									onDrop={e => {
-										e.stopPropagation();
-										clearHover();
-										handleColumnDropCapture();
-										onColumnDrop(id, task._file, swimlaneId)(e);
-									}}
+									data-task-file={task._file}
+									onTouchStart={onCardTouchStart?.(task, id, swimlaneId)}
 								>
 									{hoverIndex === index && <div className="board-drop-indicator" />}
 									<BoardCard
@@ -238,25 +190,7 @@ export const BoardColumn = ({
 								</div>
 							))}
 {/* End dropzone: shows indicator after the last card. */}
-							<div
-								className="board-card-dropzone board-dropzone-end"
-								onDragOver={e => {
-									e.preventDefault();
-									e.dataTransfer.dropEffect = 'move';
-									setHoverIndex(visibleTasks.length);
-									setIsDragOver(true);
-									setIsHeaderDragOver(false);
-								}}
-								onDragLeave={e => {
-									if (!e.currentTarget.contains(e.relatedTarget as Node)) setHoverIndex(null);
-								}}
-								onDrop={e => {
-									e.stopPropagation();
-									clearHover();
-									handleColumnDropCapture();
-									onColumnDrop(id, null, swimlaneId)(e);
-								}}
-							>
+							<div className="board-card-dropzone board-dropzone-end">
 								{hoverIndex === visibleTasks.length && <div className="board-drop-indicator board-drop-indicator-end" />}
 							</div>
 						</>
@@ -264,22 +198,11 @@ export const BoardColumn = ({
 					{paginated && (
 						<button
 							className="board-column-show-more"
-							onClick={() => setShowAll(v => !v)}
-							onDragOver={e => {
-								e.preventDefault();
-								e.dataTransfer.dropEffect = 'move';
-								setHoverIndex(visibleTasks.length);
-								setIsDragOver(true);
-								setIsHeaderDragOver(false);
-							}}
-							onDragLeave={e => {
-								if (!e.currentTarget.contains(e.relatedTarget as Node)) setHoverIndex(null);
-							}}
-							onDrop={e => {
-								e.stopPropagation();
-								clearHover();
-								handleColumnDropCapture();
-								onColumnDrop(id, null, swimlaneId)(e);
+							data-column-id={id}
+							data-swimlane-id={swimlaneId ?? ''}
+							onClick={() => {
+								if (shouldIgnoreClickAfterTouchDrop(Date.now())) return;
+								setShowAll(v => !v);
 							}}
 						>
 							{showAll ? 'Show less' : `Show more (${hiddenCount})`}

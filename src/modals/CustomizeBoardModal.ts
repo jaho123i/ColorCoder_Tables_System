@@ -3,6 +3,10 @@ import { ViewConfig, ColumnSchema, ColorRule, BoardConfig } from '../types/index
 import { TaskFileSchema } from '../types/task-schema';
 import { renderPropertiesTab, renderColorRulesTab, renderGeneralTab, preserveScroll } from '../components/shared/property-ui';
 import { resolveGroupField } from '../hooks/useBoardData';
+import { removePropertyValue, renamePropertyInColorRules } from '../core/color-coding';
+import { SettingsDiff, SettingsSnapshot, diffSettings, settingsDiffHasChanges } from '../core/settings-diff';
+import type { ColorCoderManager } from '../core/ColorCoderManager';
+import { valueToString } from '../core/value-utils';
 import { ConfirmModal } from './ConfirmModal';
 import { PromptModal } from './PromptModal';
 
@@ -24,7 +28,7 @@ const DEFAULT_BOARD_FILE_NAME = 'ColorCoder-board';
 export class CustomizeBoardModal extends Modal {
 	constructor(
 		app: App,
-		private manager: any,
+		private manager: ColorCoderManager,
 		private boardFile: TFile,
 		private view: ViewConfig,
 		private schema: ColumnSchema[],
@@ -47,21 +51,21 @@ export class CustomizeBoardModal extends Modal {
 	private pendingBoardRename: string | null = null;
 	/** Property ids staged for deletion (trash icon); executed on Apply. */
 	private pendingRemovals: string[] = [];
-	/** True once any staged change is made; drives the discard confirmation. */
-	private dirty = false;
 	private discardConfirmed = false;
 	/** Removes the Apply-menu outside-click listener (registered in onOpen). */
 	private menuCleanup: (() => void) | null = null;
-	/** Builds a human-readable list of the staged changes. Assigned in onOpen
-	 *  (it closes over the staged state); used by the discard and apply
-	 *  confirmations. */
+	/** Builds a human-readable list of the NET staged changes (assigned in
+	 *  onOpen, which closes over the staged state); used by the discard and
+	 *  apply confirmations. */
 	private buildSummary: () => string[] = () => [];
+	/** Net diff between the snapshot captured on open and the staged state. */
+	private computeDiff: (() => SettingsDiff) | null = null;
 
 	onOpen(): void {
 		this.modalEl.addClass('cc-modal');
-		// Stage a copy so edits don't touch the live settings until Apply.
-		this.stagedRules = this.colorRules.map(r => ({ ...r }));
-		this.dirty = false;
+		// Stage deep copies so edits don't touch the live settings until Apply
+		// and discarding leaves no trace in the board's live config objects.
+		this.stagedRules = structuredClone(this.colorRules);
 		this.discardConfirmed = false;
 
 		const { contentEl } = this;
@@ -80,19 +84,20 @@ export class CustomizeBoardModal extends Modal {
 			mk('general', 'General');
 			mk('view', 'View');
 			mk('properties', 'Properties');
-			mk('colors', 'Color Rules');
+			mk('colors', 'Color rules');
 		};
 
-		const generalPane = contentEl.createDiv({ cls: 'cc-customize-pane' });
-		const viewPane = contentEl.createDiv({ cls: 'cc-customize-pane' });
-		const propsPane = contentEl.createDiv({ cls: 'cc-customize-pane' });
-		const colorsPane = contentEl.createDiv({ cls: 'cc-customize-pane' });
+		const scrollArea = contentEl.createDiv({ cls: 'cc-modal-scroll' });
+		const generalPane = scrollArea.createDiv({ cls: 'cc-customize-pane' });
+		const viewPane = scrollArea.createDiv({ cls: 'cc-customize-pane' });
+		const propsPane = scrollArea.createDiv({ cls: 'cc-customize-pane' });
+		const colorsPane = scrollArea.createDiv({ cls: 'cc-customize-pane' });
 
 		const showPane = () => {
-			generalPane.style.display = this.activeTab === 'general' ? '' : 'none';
-			viewPane.style.display = this.activeTab === 'view' ? '' : 'none';
-			propsPane.style.display = this.activeTab === 'properties' ? '' : 'none';
-			colorsPane.style.display = this.activeTab === 'colors' ? '' : 'none';
+			generalPane.toggleClass('is-hidden', this.activeTab !== 'general');
+			viewPane.toggleClass('is-hidden', this.activeTab !== 'view');
+			propsPane.toggleClass('is-hidden', this.activeTab !== 'properties');
+			colorsPane.toggleClass('is-hidden', this.activeTab !== 'colors');
 		};
 
 		// Delegated listener on the tab bar container (survives re-renders).
@@ -111,7 +116,7 @@ export class CustomizeBoardModal extends Modal {
 			showPane();
 		};
 		const onTabEvent = (e: Event) => {
-			const btn = (e.target as HTMLElement).closest('.cc-settings-tab') as HTMLElement | null;
+			const btn: HTMLElement | null = (e.target as HTMLElement).closest('.cc-settings-tab');
 			if (btn?.dataset.tab) activate(btn.dataset.tab);
 		};
 		tabs.addEventListener('pointerdown', onTabEvent);
@@ -141,16 +146,15 @@ export class CustomizeBoardModal extends Modal {
 				// Empty means "use the default name" — the file is renamed back
 				// to the default board file name on Apply.
 				this.pendingBoardRename = trimmed || DEFAULT_BOARD_FILE_NAME;
-				this.markDirty();
 			},
 			pageSize: stagedBoard.pageSize,
-			onPageSizeChange: (n) => { stagedBoard.pageSize = n; this.markDirty(); },
+			onPageSizeChange: (n) => { stagedBoard.pageSize = n; },
 			colorGroupPanels: stagedBoard.colorGroupPanels,
-			onColorGroupPanelsChange: (v) => { stagedBoard.colorGroupPanels = v; this.markDirty(); },
+			onColorGroupPanelsChange: (v) => { stagedBoard.colorGroupPanels = v; },
 			cardFontSize: stagedBoard.cardFontSize,
-			onCardFontSizeChange: (n) => { stagedBoard.cardFontSize = n; this.markDirty(); },
+			onCardFontSizeChange: (n) => { stagedBoard.cardFontSize = n; },
 			compactMode: stagedBoard.compactMode,
-			onCompactModeChange: (v) => { stagedBoard.compactMode = v; this.markDirty(); },
+			onCompactModeChange: (v) => { stagedBoard.compactMode = v; },
 		});
 
 		// ══ VIEW TAB ════════════════════════════════════════════
@@ -186,7 +190,6 @@ export class CustomizeBoardModal extends Modal {
 			const label = groupVisSection.createEl('label', { cls: 'cc-customize-field' });
 			const checkbox = label.createEl('input', { type: 'checkbox' });
 			checkbox.checked = !hiddenSet.has(`${groupField}:${value}`);
-			checkbox.addEventListener('change', () => this.markDirty());
 			label.appendText(` ${value}`);
 			groupVisToggles.push({ value: `${groupField}:${value}`, el: checkbox });
 		}
@@ -216,7 +219,6 @@ export class CustomizeBoardModal extends Modal {
 				const label = laneVisSection.createEl('label', { cls: 'cc-customize-field' });
 				const checkbox = label.createEl('input', { type: 'checkbox' });
 				checkbox.checked = !hiddenSet.has(`${laneField}:${value}`);
-				checkbox.addEventListener('change', () => this.markDirty());
 				label.appendText(` ${value}`);
 				laneVisToggles.push({ value: `${laneField}:${value}`, el: checkbox });
 			}
@@ -227,7 +229,6 @@ export class CustomizeBoardModal extends Modal {
 		const emptyLabel = emptySection.createEl('label', { cls: 'cc-customize-field' });
 		const showEmpty = emptyLabel.createEl('input', { type: 'checkbox' });
 		showEmpty.checked = this.view.boardHideEmpty !== true;
-		showEmpty.addEventListener('change', () => this.markDirty());
 		emptyLabel.appendText(' Show groups that have no tasks');
 
 		// ── Card fields ──────────────────────────────────────────
@@ -249,7 +250,6 @@ export class CustomizeBoardModal extends Modal {
 			const label = cardSection.createEl('label', { cls: 'cc-customize-field' });
 			const checkbox = label.createEl('input', { type: 'checkbox' });
 			checkbox.checked = cardFields.has(prop);
-			checkbox.addEventListener('change', () => this.markDirty());
 			label.appendText(` ${prop}`);
 			fieldToggles.push({ field: prop, el: checkbox });
 		}
@@ -260,9 +260,10 @@ export class CustomizeBoardModal extends Modal {
 		// this pane; everything is persisted on Apply.
 		const propSection = propsPane.createDiv({ cls: 'cc-customize-section' });
 		// Deep-copy the board schema so staged changes (removing a property sets
-		// `excluded`) never leak into the board's live config when changes are
-		// discarded — otherwise the property would stay hidden after Cancel.
-		const boardSchema: ColumnSchema[] = this.schema.map(p => ({ ...p }));
+		// `excluded`, editing options rewrites the list) never leak into the
+		// board's live config when changes are discarded — otherwise the
+		// property would stay hidden after Cancel.
+		const boardSchema: ColumnSchema[] = structuredClone(this.schema);
 		const schemaIds = new Set(boardSchema.map(p => p.id));
 		// Exclude auto-maintained timestamp fields (Created At / Updated At) by
 		// their current frontmatter keys (supports renamed fields).
@@ -298,10 +299,9 @@ getStat: prop => ({
 					values: distinctValues(this.tasks, prop.id),
 					type: prop.type,
 				}),
-					onChange: () => this.markDirty(),
+					onChange: () => {},
 					onToggleHide: (prop) => {
 						prop.excluded = !prop.excluded;
-						this.markDirty();
 						renderProps();
 					},
 onRemove: (prop) => {
@@ -310,12 +310,23 @@ onRemove: (prop) => {
 					const idx = boardSchema.findIndex(p => p.id === prop.id);
 					if (idx >= 0) boardSchema.splice(idx, 1);
 					this.pendingRemovals.push(prop.id);
-					this.markDirty();
 					renderProps();
 				},
+					onRemoveOption: (prop, value) => {
+						// Keep the staged color rules in sync: gradient rules that
+						// referenced the removed value shrink or convert.
+						this.stagedRules = removePropertyValue(this.stagedRules, prop.id, value);
+						renderColors();
+					},
+					onAddOption: () => {
+						renderColors();
+					},
+					onPropertyRename: (oldId, newId) => {
+						this.stagedRules = renamePropertyInColorRules(this.stagedRules, oldId, newId);
+						renderColors();
+					},
 					onAdd: () => {
 						boardSchema.push({ id: `prop-${Date.now()}`, name: 'New property', type: 'text', visible: true });
-						this.markDirty();
 						renderProps();
 					},
 					refresh: () => renderProps(),
@@ -325,7 +336,6 @@ onRemove: (prop) => {
 							fieldName: stagedBoard.createdAtFieldName,
 							onChange: (v) => {
 								if (this.manager?.settings) this.manager.settings.autoUpdateCreatedAt = v;
-								this.markDirty();
 							},
 							onRename: (currentName) => this.promptRenameAutoField('createdAt', currentName, stagedBoard, renderProps, boardSchema),
 						},
@@ -334,7 +344,6 @@ onRemove: (prop) => {
 							fieldName: stagedBoard.updatedAtFieldName,
 							onChange: (v) => {
 								if (this.manager?.settings) this.manager.settings.autoUpdateUpdatedAt = v;
-								this.markDirty();
 							},
 							onRename: (currentName) => this.promptRenameAutoField('updatedAt', currentName, stagedBoard, renderProps, boardSchema),
 						},
@@ -354,8 +363,9 @@ onRemove: (prop) => {
 				renderColorRulesTab(this.app, colorsPane, {
 					rules: this.stagedRules,
 					properties: boardSchema,
-					onChange: () => this.markDirty(),
+					onChange: () => {},
 					refresh: () => renderColors(),
+					getPropertyValues: (columnId) => distinctValues(this.tasks, columnId),
 					description: 'This board\u2019s color rules (snapshotted from Settings when the board was created). Cards are colored by the first matching rule; built-in priority defaults are used until you add your own.',
 				});
 			});
@@ -367,56 +377,63 @@ onRemove: (prop) => {
 		showPane();
 
 		// ── Change summary ───────────────────────────────────────
-		// Diffs the staged state against the originals; shown on Apply and on
-		// discard so the user always sees what they are about to commit/lose.
-		const origSortMode = (v: ViewConfig, key: 'group' | 'swimlane'): 'asc' | 'desc' | 'custom' | 'stable' => {
-			const mode = key === 'group' ? v.groupSortMode : v.swimlaneSortMode;
-			const dir = key === 'group' ? v.groupSortDirection : v.swimlaneSortDirection;
-			const order = key === 'group' ? (v.boardColumnOrder ?? []) : (v.boardSwimlaneOrder ?? []);
-			if (mode === 'stable') return 'stable';
-			if (dir === 'asc' || dir === 'desc') return dir;
-			return order.length > 0 ? 'custom' : 'stable';
-		};
+		// A real net diff between a deep snapshot captured on open and the
+		// staged state right now: an edit changed back to its original value
+		// cancels out, so the summary (and the discard prompt) only reports
+		// changes that would actually be applied.
+		const snapshotOf = (): SettingsSnapshot => ({
+			board: {
+				pageSize: stagedBoard.pageSize,
+				colorGroupPanels: stagedBoard.colorGroupPanels,
+				cardFontSize: stagedBoard.cardFontSize,
+				compactMode: stagedBoard.compactMode,
+				createdAtFieldName: stagedBoard.createdAtFieldName,
+				updatedAtFieldName: stagedBoard.updatedAtFieldName,
+				boardFileName: this.pendingBoardRename ?? this.boardFile.basename,
+			},
+			view: {
+				groupSort: { mode: groupState.mode, order: [...groupState.order] },
+				swimlaneSort: laneState ? { mode: laneState.mode, order: [...laneState.order] } : null,
+				hiddenGroups: [
+					...groupVisToggles.filter(t => !t.el.checked).map(t => t.value),
+					...(laneVisToggles ?? []).filter(t => !t.el.checked).map(t => t.value),
+				],
+				showEmptyGroups: showEmpty.checked,
+				cardFields: fieldToggles.filter(t => t.el.checked).map(t => t.field),
+			},
+			schema: boardSchema.map(p => ({ ...p })),
+			rules: this.stagedRules.map(r => ({ ...r })),
+		});
+		const initialSnapshot = structuredClone(snapshotOf());
+		this.computeDiff = () => diffSettings(initialSnapshot, snapshotOf());
 		const sortLabel = (m: 'asc' | 'desc' | 'custom' | 'stable'): string =>
 			m === 'custom' ? 'custom order' : m === 'stable' ? 'stable (property order)' : m;
 		this.buildSummary = () => {
+			const current = snapshotOf();
+			const diff = diffSettings(initialSnapshot, current);
 			const lines: string[] = [];
-			const orig = this.boardConfig;
-			const s = stagedBoard;
-			if (s.pageSize !== (orig.pageSize ?? 50)) lines.push(`Cards per column: ${orig.pageSize ?? 50} → ${s.pageSize}`);
-			if (s.colorGroupPanels !== (orig.colorGroupPanels ?? false)) lines.push(`Color group panels: ${orig.colorGroupPanels ?? false ? 'on' : 'off'} → ${s.colorGroupPanels ? 'on' : 'off'}`);
-			if (s.cardFontSize !== (orig.cardFontSize ?? 14)) lines.push(`Card text size: ${orig.cardFontSize ?? 14} → ${s.cardFontSize}`);
-			if (s.compactMode !== (orig.compactMode ?? false)) lines.push(`Compact mode: ${orig.compactMode ?? false ? 'on' : 'off'} → ${s.compactMode ? 'on' : 'off'}`);
-			if (this.pendingBoardRename && this.pendingBoardRename !== this.boardFile.basename) lines.push(`Board file renamed to "${this.pendingBoardRename}"`);
-			// Renames are gathered per field: renaming the same field several
-			// times in one session shows one line (first old name → last new name).
-			for (const r of this.pendingRenames) {
-				const label = r.kind === 'createdAt' ? 'Created At' : 'Updated At';
-				lines.push(`Updated ${label} field: "${r.oldName}" → "${r.newName}"`);
+			const start = initialSnapshot.board;
+			const now = current.board;
+			if (diff.pageSizeChanged) lines.push(`Cards per column: ${start.pageSize} → ${now.pageSize}`);
+			if (diff.colorGroupPanelsChanged) lines.push(`Color group panels: ${start.colorGroupPanels ? 'on' : 'off'} → ${now.colorGroupPanels ? 'on' : 'off'}`);
+			if (diff.cardFontSizeChanged) lines.push(`Card text size: ${start.cardFontSize} → ${now.cardFontSize}`);
+			if (diff.compactModeChanged) lines.push(`Compact mode: ${start.compactMode ? 'on' : 'off'} → ${now.compactMode ? 'on' : 'off'}`);
+			if (diff.boardFileNameChanged) lines.push(`Board file renamed to "${now.boardFileName}"`);
+			if (start.createdAtFieldName !== now.createdAtFieldName) lines.push(`Updated Created At field: "${start.createdAtFieldName}" → "${now.createdAtFieldName}"`);
+			if (start.updatedAtFieldName !== now.updatedAtFieldName) lines.push(`Updated Updated At field: "${start.updatedAtFieldName}" → "${now.updatedAtFieldName}"`);
+			for (const id of diff.removedProperties) lines.push(`Deleted property "${id}" and its values`);
+			for (const id of diff.addedProperties) lines.push(`Added property "${id}"`);
+			if (diff.schemaDetailsChanged) lines.push('Property definitions updated');
+			if (diff.groupSortChanged) lines.push(`Column order: ${sortLabel(current.view.groupSort.mode)}`);
+			if (diff.swimlaneSortChanged && current.view.swimlaneSort) lines.push(`Swimlane order: ${sortLabel(current.view.swimlaneSort.mode)}`);
+			if (diff.hiddenGroupsChanged) lines.push(`Visible groups: ${current.view.hiddenGroups.length} hidden`);
+			if (diff.emptyGroupsChanged) lines.push(`Empty groups: ${current.view.showEmptyGroups ? 'shown' : 'hidden'}`);
+			if (diff.cardFieldsChanged) {
+				const count = current.view.cardFields.length;
+				lines.push(`Show on cards: ${count} field${count === 1 ? '' : 's'}`);
 			}
-			for (const id of this.pendingRemovals) lines.push(`Deleted property "${id}" and its values`);
-			const v = this.view;
-			if (groupState.mode !== origSortMode(v, 'group')) lines.push(`Column order: ${sortLabel(groupState.mode)}`);
-			if (laneState && laneState.mode !== origSortMode(v, 'swimlane')) lines.push(`Swimlane order: ${sortLabel(laneState.mode)}`);
-			const hiddenGroups = [
-				...groupVisToggles.filter(t => !t.el.checked).map(t => t.value),
-				...(laneVisToggles ?? []).filter(t => !t.el.checked).map(t => t.value),
-			];
-			const origHidden = new Set(v.hiddenGroups ?? []);
-			if (hiddenGroups.length !== origHidden.size || hiddenGroups.some(h => !origHidden.has(h))) {
-				lines.push(`Visible groups: ${hiddenGroups.length} hidden`);
-			}
-			if (showEmpty.checked !== (v.boardHideEmpty !== true)) lines.push(`Empty groups: ${showEmpty.checked ? 'shown' : 'hidden'}`);
-			const finalFields = fieldToggles.filter(t => t.el.checked).map(t => t.field);
-			const origFields = new Set(v.cardFields ?? []);
-			if (finalFields.length !== origFields.size || finalFields.some(f => !origFields.has(f))) {
-				lines.push(`Show on cards: ${finalFields.length} field${finalFields.length === 1 ? '' : 's'}`);
-			}
-			const keptActive = boardSchema.filter(p => !p.excluded);
-			// Filter auto fields from original schema for fair comparison.
-			const origActive = this.schema.filter(p => !p.excluded && !autoFieldNames.has(p.id));
-			if (keptActive.length !== origActive.length) lines.push(`Properties: ${origActive.length} → ${keptActive.length}`);
-			if (this.stagedRules.length !== this.colorRules.length) lines.push(`Color rules: ${this.colorRules.length} → ${this.stagedRules.length}`);
+			if (diff.ruleCountChanged) lines.push(`Color rules: ${initialSnapshot.rules.length} → ${current.rules.length}`);
+			else if (diff.ruleDetailsChanged) lines.push('Color rules updated');
 			return lines;
 		};
 
@@ -471,7 +488,7 @@ onRemove: (prop) => {
 		};
 
 		const finish = () => {
-			this.dirty = false;
+			this.discardConfirmed = true;
 			this.close();
 			this.onApplied();
 		};
@@ -582,8 +599,8 @@ onRemove: (prop) => {
 		const onDocClick = (e: MouseEvent) => {
 			if (!applyWrap.contains(e.target as Node)) menu.removeClass('is-open');
 		};
-		document.addEventListener('click', onDocClick);
-		this.menuCleanup = () => document.removeEventListener('click', onDocClick);
+		activeDocument.addEventListener('click', onDocClick);
+		this.menuCleanup = () => activeDocument.removeEventListener('click', onDocClick);
 	}
 
 	/** Rename an auto-maintained field for THIS board: prompts for the new
@@ -642,20 +659,16 @@ onRemove: (prop) => {
 				const existing = this.pendingRenames.find(r => r.kind === kind);
 				if (existing) existing.newName = newName;
 				else this.pendingRenames.push({ kind, oldName: currentName, newName });
-				this.markDirty();
 				refresh();
 			}
 		).open();
 	}
 
-	private markDirty(): void {
-		this.dirty = true;
-	}
-
 	/** Intercept close (Cancel button, Esc, or the X) to confirm discarding
-	 *  unsaved changes. Apply clears `dirty` first so it closes freely. */
+	 *  unsaved changes. Apply clears the staged diff first so it closes freely. */
 	close(): void {
-		if (this.dirty && !this.discardConfirmed) {
+		const diff = this.computeDiff?.();
+		if (diff && settingsDiffHasChanges(diff) && !this.discardConfirmed) {
 			this.discardConfirmed = true;
 			const summary = this.buildSummary();
 			const message = summary.length > 0
@@ -702,7 +715,6 @@ onRemove: (prop) => {
 		new SettingRow(container, 'Order', 'Stable follows the property\u2019s option order live; Custom lets you reorder; top = leftmost column, bottom = rightmost')
 			.addDropdown(state.mode, { stable: 'Stable (property order)', asc: 'Ascending', desc: 'Descending', custom: 'Custom order' }, v => {
 				state.mode = v as 'asc' | 'desc' | 'custom' | 'stable';
-				this.markDirty();
 				listWrap.empty();
 				if (state.mode === 'custom') renderList();
 			});
@@ -722,7 +734,6 @@ onRemove: (prop) => {
 						if (index === 0) return;
 						const [item] = state.order.splice(index, 1);
 						state.order.splice(index - 1, 0, item);
-						this.markDirty();
 						renderList();
 					});
 					const down = row.createEl('button', { title: 'Move down (right)' });
@@ -732,7 +743,6 @@ onRemove: (prop) => {
 						if (index === state.order.length - 1) return;
 						const [item] = state.order.splice(index, 1);
 						state.order.splice(index + 1, 0, item);
-						this.markDirty();
 						renderList();
 					});
 				});
@@ -763,8 +773,8 @@ class SettingRow {
 	constructor(parent: HTMLElement, name: string, desc: string) {
 		const wrapEl = parent.createDiv({ cls: 'setting-item' });
 		const info = wrapEl.createDiv({ cls: 'setting-item-info' });
-		info.createEl('div', { text: name, cls: 'setting-item-name' });
-		info.createEl('div', { text: desc, cls: 'setting-item-description' });
+		info.createDiv({ text: name, cls: 'setting-item-name' });
+		info.createDiv({ text: desc, cls: 'setting-item-description' });
 		this.controlEl = wrapEl.createDiv({ cls: 'setting-item-control' });
 	}
 
@@ -787,7 +797,7 @@ function distinctValues(tasks: TaskFileSchema[], fieldId: string): string[] {
 		if (Array.isArray(v)) {
 			for (const item of v) seen.add(String(item));
 		} else {
-			seen.add(String(v));
+			seen.add(valueToString(v));
 		}
 	}
 	return [...seen].sort();

@@ -1,8 +1,24 @@
 import { App, DropdownComponent, ToggleComponent, ColorComponent, Setting, setIcon } from 'obsidian';
 import { ColorRule, ColorRuleKind, ColumnSchema, GradientValueConfig } from '../../types/index';
 import { ConfirmModal } from '../../modals/ConfirmModal';
-import { COLUMN_TYPE_OPTIONS } from '../../core/property-types';
-import { DEFAULT_COLOR_RULES, gradientColorAt } from '../../core/color-coding';
+import { COLUMN_TYPE_OPTIONS, normalizeOptionValue } from '../../core/property-types';
+import { gradientColorAt, generateDefaultColorRules, getUnassignedGradientValues } from '../../core/color-coding';
+
+function isGeneratedPropertyId(id: string): boolean {
+	return /^prop-\d+$/.test(id);
+}
+
+function propertyDisplayName(prop: ColumnSchema): string {
+	const name = (prop.name ?? '').trim();
+	if (name && !isGeneratedPropertyId(name)) return name;
+	if (isGeneratedPropertyId(prop.id) || isGeneratedPropertyId(name)) return 'Unnamed property';
+	return name || prop.id;
+}
+
+function propertyOptionLabel(columnId: string): string {
+	if (!columnId) return 'Select a property';
+	return isGeneratedPropertyId(columnId) ? 'Missing property' : columnId;
+}
 
 /**
  * Shared property/color-rule editors used by BOTH the plugin Settings tab and
@@ -38,6 +54,11 @@ export interface PropertyRowOptions {
 	/** Names of all OTHER properties (incl. the auto fields) — used to warn on
 	 *  a rename that collides with an existing property name. */
 	existingNames?: Set<string>;
+	/** Remove a property option value (select/multiselect) — updates rules
+	 *  that reference the property's gradient values. */
+	onRemoveOption?: (prop: ColumnSchema, value: string) => void | Promise<void>;
+	onAddOption?: (prop: ColumnSchema, value: string) => void | Promise<void>;
+	onPropertyRename?: (oldId: string, newId: string) => void;
 }
 
 /** Shared property row: name + type dropdown + Remove + type-specific detail. */
@@ -67,12 +88,14 @@ export function renderPropertyRow(
 			return;
 		}
 		const apply = () => {
+			const oldId = prop.id;
 			prop.name = name;
 			// id follows the name so grouping matches the frontmatter key. For
 			// Last edit the name IS the frontmatter key it writes to, so renaming
 			// it renames the field the plugin stamps on every task change.
 			prop.id = name;
 			if (isLastEdit) prop.fieldName = name;
+			if (prop.id !== oldId) opts.onPropertyRename?.(oldId, prop.id);
 			void opts.onChange();
 		};
 		// Warn (with a user action) when the new name collides with another
@@ -102,7 +125,13 @@ export function renderPropertyRow(
 		.addOptions(optionMap)
 		.setValue(displayType)
 		.onChange(async (value) => {
+			const beforeId = prop.id;
+			const beforeOptions = new Set((prop.options ?? []).map(o => normalizeOptionValue(o.value)));
 			applyTypeConversion(prop, value as ColumnSchema['type'], opts.stat?.values ?? []);
+			if (prop.id !== beforeId) opts.onPropertyRename?.(beforeId, prop.id);
+			for (const o of prop.options ?? []) {
+				if (!beforeOptions.has(normalizeOptionValue(o.value))) void opts.onAddOption?.(prop, o.value);
+			}
 			await opts.onChange();
 			// Seamless refresh: only re-render this row's detail section.
 			detail.empty();
@@ -157,7 +186,7 @@ export function renderPropertyRow(
 			return;
 		}
 		if (prop.type === 'select' || prop.type === 'multiselect') {
-			renderSelectOptions(detail, prop, opts.onChange);
+			renderSelectOptions(detail, prop, opts.onChange, opts.stat?.values ?? [], opts.onRemoveOption, opts.onAddOption);
 		}
 		if (prop.type === 'date' || prop.type === 'datetime') {
 			const line2 = detail.createDiv({ cls: 'cc-props-line' });
@@ -178,9 +207,11 @@ export function renderPropertyRow(
 				cls: 'cc-props-folder',
 				value: prop.refBoardPath ?? '',
 			});
-			input.addEventListener('change', async () => {
-				prop.refBoardPath = input.value.trim() || undefined;
-				await opts.onChange();
+			input.addEventListener('change', () => {
+				void (async () => {
+					prop.refBoardPath = input.value.trim() || undefined;
+					await opts.onChange();
+				})();
 			});
 		}
 		if (opts.stat) {
@@ -214,12 +245,13 @@ export function applyTypeConversion(
 	if (isSelect) {
 		// Merge (never replace): keep the user's option order, then append any
 		// values already in use that aren't options yet.
-		const have = new Set((prop.options ?? []).map(o => o.value));
+		const have = new Set((prop.options ?? []).map(o => normalizeOptionValue(o.value)));
 		const merged = [...(prop.options ?? [])];
 		for (const v of existingValues) {
-			if (v.trim() !== '' && !have.has(v)) {
-				merged.push({ value: v });
-				have.add(v);
+			const value = v.trim();
+			if (value !== '' && !have.has(normalizeOptionValue(value))) {
+				merged.push({ value });
+				have.add(normalizeOptionValue(value));
 			}
 		}
 		prop.options = merged;
@@ -234,14 +266,23 @@ export function applyTypeConversion(
 	prop.type = newType;
 }
 
-function renderSelectOptions(containerEl: HTMLElement, prop: ColumnSchema, onChange: () => void | Promise<void>): void {
+function renderSelectOptions(
+	containerEl: HTMLElement,
+	prop: ColumnSchema,
+	onChange: () => void | Promise<void>,
+	existingValues: string[] = [],
+	onRemoveOption?: (prop: ColumnSchema, value: string) => void | Promise<void>,
+	onAddOption?: (prop: ColumnSchema, value: string) => void | Promise<void>
+): void {
 	// Sort controls sit in their own compact row ABOVE the values list.
 	const sortRow = containerEl.createDiv({ cls: 'cc-props-line cc-option-sort-row' });
 	sortRow.createSpan({ text: 'Auto:', cls: 'cc-props-label' });
 	const sortGroup = sortRow.createDiv({ cls: 'cc-option-sorts' });
-	const sortAZ = sortGroup.createEl('button', { text: 'A–Z', title: 'Sort A to Z', cls: 'cc-option-sort' });
-	const sortZA = sortGroup.createEl('button', { text: 'Z–A', title: 'Sort Z to A', cls: 'cc-option-sort' });
+	const sortAZ = sortGroup.createEl('button', { text: 'A–z', title: 'Sort a to z', cls: 'cc-option-sort' });
+	const sortZA = sortGroup.createEl('button', { text: 'Z–a', title: 'Sort z to a', cls: 'cc-option-sort' });
 	const list = containerEl.createDiv({ cls: 'cc-option-list' });
+	let dragSrcIndex: number | null = null;
+	let dragOverIndex: number | null = null;
 	const render = () => {
 		list.empty();
 		const options = prop.options ?? (prop.options = []);
@@ -250,6 +291,8 @@ function renderSelectOptions(containerEl: HTMLElement, prop: ColumnSchema, onCha
 		for (let i = 0; i < options.length; i++) {
 			const option = options[i];
 			const row = list.createDiv({ cls: 'cc-option-row' });
+			row.draggable = true;
+			row.dataset.index = String(i);
 			row.createSpan({ text: option.value, cls: 'cc-option-value' });
 			const move = (from: number, to: number) => {
 				const [it] = options.splice(from, 1);
@@ -257,6 +300,53 @@ function renderSelectOptions(containerEl: HTMLElement, prop: ColumnSchema, onCha
 				void onChange();
 				render();
 			};
+			// Drag-and-drop handlers
+			row.addEventListener('dragstart', (e: DragEvent) => {
+				dragSrcIndex = i;
+				row.classList.add('dragging');
+				e.dataTransfer?.setData('text/plain', String(i));
+				e.dataTransfer!.effectAllowed = 'move';
+			});
+			row.addEventListener('dragend', () => {
+				dragSrcIndex = null;
+				dragOverIndex = null;
+				row.classList.remove('dragging');
+				list.querySelectorAll('.drag-over, .drop-indicator').forEach(el => el.remove());
+			});
+			row.addEventListener('dragover', (e: DragEvent) => {
+				e.preventDefault();
+				e.dataTransfer!.dropEffect = 'move';
+				const rect = row.getBoundingClientRect();
+				const midY = rect.top + rect.height / 2;
+				const isTopHalf = e.clientY < midY;
+				dragOverIndex = isTopHalf ? i : i + 1;
+				// Remove existing indicators
+				list.querySelectorAll('.drop-indicator').forEach(el => el.remove());
+				// Create drop indicator
+				const indicator = createDiv({ cls: 'drop-indicator' });
+				if (isTopHalf) {
+					row.parentNode?.insertBefore(indicator, row);
+				} else {
+					row.parentNode?.insertBefore(indicator, row.nextSibling);
+				}
+				row.classList.add('drag-over');
+			});
+			row.addEventListener('dragleave', (e: DragEvent) => {
+				// Only remove if actually leaving the row (not entering a child)
+				if (!row.contains(e.relatedTarget as Node)) {
+					row.classList.remove('drag-over');
+					list.querySelectorAll('.drop-indicator').forEach(el => el.remove());
+				}
+			});
+			row.addEventListener('drop', (e: DragEvent) => {
+				e.preventDefault();
+				row.classList.remove('drag-over');
+				list.querySelectorAll('.drop-indicator').forEach(el => el.remove());
+				if (dragSrcIndex !== null && dragOverIndex !== null && dragSrcIndex !== dragOverIndex) {
+					const to = dragSrcIndex < dragOverIndex ? dragOverIndex - 1 : dragOverIndex;
+					move(dragSrcIndex, to);
+				}
+			});
 			const top = row.createEl('button', { title: 'Move to top', cls: 'cc-option-order' });
 			setIcon(top, 'arrow-up-to-line');
 			top.disabled = i === 0;
@@ -275,18 +365,51 @@ function renderSelectOptions(containerEl: HTMLElement, prop: ColumnSchema, onCha
 			bottom.addEventListener('click', () => { if (i !== options.length - 1) move(i, options.length - 1); });
 			row.createEl('button', { text: 'Remove', cls: 'mod-warning' }).addEventListener('click', () => {
 				options.splice(i, 1);
+				void onRemoveOption?.(prop, option.value);
 				void onChange();
 				render();
 			});
 		}
 		const addWrap = list.createDiv({ cls: 'cc-option-add' });
+		// Suggested values from vault/board that aren't yet in options
+		const have = new Set(options.map(o => normalizeOptionValue(o.value)));
+		const seenSuggested = new Set<string>();
+		const suggested: string[] = [];
+		for (const raw of existingValues) {
+			const value = raw.trim();
+			if (!value) continue;
+			const key = normalizeOptionValue(value);
+			if (have.has(key) || seenSuggested.has(key)) continue;
+			seenSuggested.add(key);
+			suggested.push(value);
+		}
+		if (suggested.length > 0) {
+			const selectWrap = addWrap.createDiv({ cls: 'cc-option-suggest' });
+			const select = new DropdownComponent(selectWrap);
+			const opts: Record<string, string> = {};
+			for (const v of suggested) opts[v] = v;
+			select.addOptions(opts).setValue(suggested[0]);
+			const addSuggestedBtn = selectWrap.createEl('button', { text: '+ add', cls: 'cc-option-add-suggested' });
+			addSuggestedBtn.addEventListener('click', () => {
+				const v = select.getValue().trim();
+				if (v && !options.some(o => normalizeOptionValue(o.value) === normalizeOptionValue(v))) {
+					options.push({ value: v });
+					void onAddOption?.(prop, v);
+					void onChange();
+					render();
+				}
+			});
+		}
 		const input = addWrap.createEl('input', { type: 'text', placeholder: 'New option…', cls: 'cc-option-input' });
 		const addBtn = addWrap.createEl('button', { text: 'Add' });
 		const commit = () => {
 			const v = input.value.trim();
 			if (v) {
-				options.push({ value: v });
-				void onChange();
+				if (!options.some(o => normalizeOptionValue(o.value) === normalizeOptionValue(v))) {
+					options.push({ value: v });
+					void onAddOption?.(prop, v);
+					void onChange();
+				}
 				input.value = '';
 				render();
 			}
@@ -338,6 +461,10 @@ export interface PropertiesTabOptions {
 	onToggleHide: (prop: ColumnSchema) => void | Promise<void>;
 	/** Delete a property and its values (trash icon, dangerous). */
 	onRemove: (prop: ColumnSchema) => void | Promise<void>;
+	/** Remove a property option value (select/multiselect options). */
+	onRemoveOption?: (prop: ColumnSchema, value: string) => void | Promise<void>;
+	onAddOption?: (prop: ColumnSchema, value: string) => void | Promise<void>;
+	onPropertyRename?: (oldId: string, newId: string) => void;
 	/** Add an empty property. */
 	onAdd: () => void | Promise<void>;
 	/** Re-render the tab after structural changes (add/remove). */
@@ -410,11 +537,14 @@ export function renderPropertiesTab(app: App, containerEl: HTMLElement, opts: Pr
 			onToggleHide: () => void opts.onToggleHide(prop),
 			onRemove: () => void opts.onRemove(prop),
 			existingNames: others,
+			onRemoveOption: opts.onRemoveOption,
+			onAddOption: opts.onAddOption,
+			onPropertyRename: opts.onPropertyRename,
 		});
 	}
 
 	// ── Add property ─────────────────────────────────────────────────
-	const addBtn = containerEl.createEl('button', { text: '+ Add property', cls: 'mod-cta cc-add-property' });
+	const addBtn = containerEl.createEl('button', { text: '+ add property', cls: 'mod-cta cc-add-property' });
 	addBtn.addEventListener('click', () => void opts.onAdd());
 }
 
@@ -557,9 +687,12 @@ export function renderColorRuleRow(
 	onChange: () => void | Promise<void>,
 	onRemove: () => void | Promise<void>,
 	properties?: ColumnSchema[],
-	onMove?: (dir: -1 | 1) => void
+	onMove?: (dir: -1 | 1) => void,
+	onDrop?: (fromIndex: number, toIndex: number) => void,
+	getPropertyValues?: (columnId: string) => string[]
 ): void {
 	const row = containerEl.createDiv({ cls: 'cc-rule-card' });
+	row.draggable = true;
 
 	// ── Header: name + kind toggle ──────────────────────────────
 	const header = row.createDiv({ cls: 'cc-rule-header' });
@@ -569,9 +702,11 @@ export function renderColorRuleRow(
 		cls: 'cc-props-name cc-rule-name',
 		value: rule.name,
 	});
-	nameInput.addEventListener('change', async () => {
-		rule.name = nameInput.value;
-		await onChange();
+	nameInput.addEventListener('change', () => {
+		void (async () => {
+			rule.name = nameInput.value;
+			await onChange();
+		})();
 	});
 
 	renderKindToggle(header, rule, properties, onChange, () => {
@@ -583,7 +718,7 @@ export function renderColorRuleRow(
 	const body = row.createDiv({ cls: 'cc-rule-body' });
 	const renderBody = () => {
 		if ((rule.kind ?? 'condition') === 'gradient') {
-			renderGradientEditor(body, rule, properties, onChange);
+			renderGradientEditor(body, rule, properties, onChange, getPropertyValues);
 		} else {
 			renderConditionEditor(body, rule, properties, onChange);
 		}
@@ -606,6 +741,62 @@ export function renderColorRuleRow(
 			void onRemove();
 		}).open();
 	});
+
+	// Drag-and-drop handlers for reordering
+	if (onDrop) {
+		row.addEventListener('dragstart', (e: DragEvent) => {
+			const index = Array.from(containerEl.querySelectorAll('.cc-rule-card')).indexOf(row);
+			if (index >= 0) {
+				row.classList.add('dragging');
+				e.dataTransfer?.setData('text/plain', String(index));
+				e.dataTransfer!.effectAllowed = 'move';
+			}
+		});
+		row.addEventListener('dragend', () => {
+			row.classList.remove('dragging');
+			containerEl.querySelectorAll('.drag-over, .drop-indicator').forEach(el => el.remove());
+		});
+		row.addEventListener('dragover', (e: DragEvent) => {
+			e.preventDefault();
+			e.dataTransfer!.dropEffect = 'move';
+			const rect = row.getBoundingClientRect();
+			const midY = rect.top + rect.height / 2;
+			const isTopHalf = e.clientY < midY;
+			const index = Array.from(containerEl.querySelectorAll('.cc-rule-card')).indexOf(row);
+			if (index >= 0) {
+				// Remove existing indicators
+				containerEl.querySelectorAll('.drop-indicator').forEach(el => el.remove());
+				// Create drop indicator
+				const indicator = createDiv({ cls: 'drop-indicator' });
+				if (isTopHalf) {
+					row.parentNode?.insertBefore(indicator, row);
+				} else {
+					row.parentNode?.insertBefore(indicator, row.nextSibling);
+				}
+				row.classList.add('drag-over');
+			}
+		});
+		row.addEventListener('dragleave', (e: DragEvent) => {
+			// Only remove if actually leaving the row (not entering a child)
+			if (!row.contains(e.relatedTarget as Node)) {
+				row.classList.remove('drag-over');
+				containerEl.querySelectorAll('.drop-indicator').forEach(el => el.remove());
+			}
+		});
+		row.addEventListener('drop', (e: DragEvent) => {
+			e.preventDefault();
+			row.classList.remove('drag-over');
+			containerEl.querySelectorAll('.drop-indicator').forEach(el => el.remove());
+			const fromIndex = parseInt(e.dataTransfer?.getData('text/plain') ?? '-1', 10);
+			const index = Array.from(containerEl.querySelectorAll('.cc-rule-card')).indexOf(row);
+			if (fromIndex < 0 || index < 0) return;
+			const rect = row.getBoundingClientRect();
+			const isTopHalf = e.clientY < rect.top + rect.height / 2;
+			let toIndex = isTopHalf ? index : index + 1;
+			if (fromIndex < toIndex) toIndex -= 1;
+			if (fromIndex !== toIndex) onDrop?.(fromIndex, toIndex);
+		});
+	}
 }
 
 /** Segmented Condition | Gradient toggle. */
@@ -626,18 +817,20 @@ function renderKindToggle(
 		const btn = seg.createEl('button', { text: label, cls: `cc-kind-btn cc-kind-${kind}` });
 		if ((rule.kind ?? 'condition') === kind) btn.addClass('is-active');
 		buttons.push(btn);
-		btn.addEventListener('click', async () => {
-			if ((rule.kind ?? 'condition') === kind) return;
-			rule.kind = kind;
-			if (kind === 'gradient' && (!rule.gradientValues || rule.gradientValues.length === 0)) {
-				seedGradientFromProperty(rule, properties);
-			}
-			// Highlight live: flip the is-active class immediately, then
-			// re-render the body for the new kind.
-			buttons.forEach(b => b.removeClass('is-active'));
-			btn.addClass('is-active');
-			await onChange();
-			refresh();
+		btn.addEventListener('click', () => {
+			void (async () => {
+				if ((rule.kind ?? 'condition') === kind) return;
+				rule.kind = kind;
+				if (kind === 'gradient' && (!rule.gradientValues || rule.gradientValues.length === 0)) {
+					seedGradientFromProperty(rule, properties);
+				}
+				// Highlight live: flip the is-active class immediately, then
+				// re-render the body for the new kind.
+				buttons.forEach(b => b.removeClass('is-active'));
+				btn.addClass('is-active');
+				await onChange();
+				refresh();
+			})();
 		});
 	}
 }
@@ -654,8 +847,8 @@ function renderConditionEditor(
 	if (properties && properties.length > 0) {
 		const columnSel = new DropdownComponent(line2);
 		const opts: Record<string, string> = {};
-		for (const p of properties) opts[p.id] = p.name ?? p.id;
-		if (!(rule.columnId in opts)) opts[rule.columnId] = rule.columnId;
+		for (const p of properties) opts[p.id] = propertyDisplayName(p);
+		if (!(rule.columnId in opts)) opts[rule.columnId] = propertyOptionLabel(rule.columnId);
 		columnSel
 			.addOptions(opts)
 			.setValue(rule.columnId)
@@ -670,9 +863,11 @@ function renderConditionEditor(
 			cls: 'cc-rule-column',
 			value: rule.columnId,
 		});
-		columnInput.addEventListener('change', async () => {
-			rule.columnId = columnInput.value;
-			await onChange();
+		columnInput.addEventListener('change', () => {
+			void (async () => {
+				rule.columnId = columnInput.value;
+				await onChange();
+			})();
 		});
 	}
 
@@ -702,9 +897,11 @@ function renderConditionEditor(
 		cls: 'cc-rule-value',
 		value: rule.value,
 	});
-	valueInput.addEventListener('change', async () => {
-		rule.value = valueInput.value;
-		await onChange();
+	valueInput.addEventListener('change', () => {
+		void (async () => {
+			rule.value = valueInput.value;
+			await onChange();
+		})();
 	});
 
 	const line3 = containerEl.createDiv({ cls: 'cc-props-line' });
@@ -742,7 +939,8 @@ function renderGradientEditor(
 	containerEl: HTMLElement,
 	rule: ColorRule,
 	properties: ColumnSchema[] | undefined,
-	onChange: () => void | Promise<void>
+	onChange: () => void | Promise<void>,
+	getPropertyValues?: (columnId: string) => string[]
 ): void {
 	const values = rule.gradientValues ?? (rule.gradientValues = []);
 
@@ -758,8 +956,8 @@ function renderGradientEditor(
 	if (properties && properties.length > 0) {
 		const columnSel = new DropdownComponent(propLine);
 		const opts: Record<string, string> = {};
-		for (const p of properties) opts[p.id] = p.name ?? p.id;
-		if (!(rule.columnId in opts)) opts[rule.columnId] = rule.columnId;
+		for (const p of properties) opts[p.id] = propertyDisplayName(p);
+		if (!(rule.columnId in opts)) opts[rule.columnId] = propertyOptionLabel(rule.columnId);
 		columnSel
 			.addOptions(opts)
 			.setValue(rule.columnId)
@@ -776,9 +974,11 @@ function renderGradientEditor(
 			cls: 'cc-rule-column',
 			value: rule.columnId,
 		});
-		columnInput.addEventListener('change', async () => {
-			rule.columnId = columnInput.value;
-			await onChange();
+		columnInput.addEventListener('change', () => {
+			void (async () => {
+				rule.columnId = columnInput.value;
+				await onChange();
+			})();
 		});
 	}
 
@@ -793,98 +993,113 @@ function renderGradientEditor(
 	// point add/remove) so the point list always reflects the current state.
 	const refresh = () => {
 		containerEl.empty();
-		renderGradientEditor(containerEl, rule, properties, onChange);
+		renderGradientEditor(containerEl, rule, properties, onChange, getPropertyValues);
 	};
 
 	const renderPoints = () => {
-		// clear the previous points table (keep property selector + swatch)
-		containerEl.querySelectorAll('.cc-gradient-table, .cc-gradient-add').forEach(el => el.remove());
-		// Drop stale auto-circle registrations before rebuilding the table.
+		containerEl.querySelectorAll('.cc-gradient-table, .cc-gradient-add, .cc-gradient-empty').forEach(el => el.remove());
 		autoCircles.length = 0;
 		updateSwatch();
 
+		const prop = properties?.find(p => p.id === rule.columnId);
+
 		if (values.length === 0) {
-			const empty = containerEl.createDiv({ cls: 'cc-props-detail' });
+			const empty = containerEl.createDiv({ cls: 'cc-props-detail cc-gradient-empty' });
 			empty.setText('No points yet — add the property values the gradient should cover.');
-			return;
+		} else {
+			const table = containerEl.createDiv({ cls: 'cc-gradient-table' });
+
+			const head = table.createDiv({ cls: 'cc-gradient-row cc-gradient-head' });
+			head.createSpan({ text: 'Value', cls: 'cc-gradient-col-label' });
+			head.createSpan({ text: 'bg', cls: 'cc-gradient-col-label' });
+			head.createSpan({ text: 'text', cls: 'cc-gradient-col-label' });
+			head.createSpan({ text: '', cls: 'cc-gradient-col-label' });
+
+			const orderMap = new Map((prop?.options ?? []).map((o, idx) => [normalizeOptionValue(o.value), idx]));
+			values.sort((a, b) => {
+				const ak = normalizeOptionValue(a.value);
+				const bk = normalizeOptionValue(b.value);
+				const ia = orderMap.has(ak) ? orderMap.get(ak)! : Number.MAX_SAFE_INTEGER;
+				const ib = orderMap.has(bk) ? orderMap.get(bk)! : Number.MAX_SAFE_INTEGER;
+				return ia - ib;
+			});
+
+			values.forEach((cfg, i) => {
+				const isFirst = i === 0;
+				const isLast = i === values.length - 1;
+				const prow = table.createDiv({ cls: 'cc-gradient-row' });
+
+				renderPointValue(prow, rule, cfg, properties, onChange, refresh);
+
+				if (isFirst || isLast) {
+					const bound = isFirst
+						? { get: () => rule.gradientStart ?? '#4CAF50', set: (c: string) => (rule.gradientStart = c) }
+						: { get: () => rule.gradientEnd ?? '#F44336', set: (c: string) => (rule.gradientEnd = c) };
+					const bgCell = prow.createDiv({ cls: 'cc-gradient-cell' });
+					const bg = new ColorComponent(bgCell);
+					bg.setValue(bound.get());
+					bg.onChange(async (c) => { bound.set(c); updateSwatch(); await onChange(); });
+					const textCell = prow.createDiv({ cls: 'cc-gradient-cell' });
+					const text = new ColorComponent(textCell);
+					text.setValue(isFirst ? (rule.gradientTextStart ?? '#FFFFFF') : (rule.gradientTextEnd ?? '#FFFFFF'));
+					text.onChange(async (c) => {
+						if (isFirst) rule.gradientTextStart = c; else rule.gradientTextEnd = c;
+						await onChange();
+					});
+					prow.createSpan({ text: isFirst ? 'start' : 'end', cls: 'cc-gradient-badge' });
+				} else {
+					renderGradientOverride(prow, cfg, onChange, updateSwatch, (key, autoKey) => colorAt(i, key, autoKey), autoCircles);
+					const rm = prow.createEl('button', { text: '✕', title: 'Remove point', cls: 'cc-gradient-remove' });
+					rm.addEventListener('click', () => {
+						values.splice(i, 1);
+						void onChange();
+						renderPoints();
+					});
+				}
+			});
 		}
 
-		const table = containerEl.createDiv({ cls: 'cc-gradient-table' });
-
-		// Header row: fixed column names so every point lines up.
-		const head = table.createDiv({ cls: 'cc-gradient-row cc-gradient-head' });
-		head.createSpan({ text: 'Value', cls: 'cc-gradient-col-label' });
-		head.createSpan({ text: 'bg', cls: 'cc-gradient-col-label' });
-		head.createSpan({ text: 'text', cls: 'cc-gradient-col-label' });
-		head.createSpan({ text: '', cls: 'cc-gradient-col-label' });
-
-		// Mirror the property's option order so the gradient list always
-		// matches the order the user set in Properties.
-		const prop = properties?.find(p => p.id === rule.columnId);
-		const orderMap = new Map((prop?.options ?? []).map((o, idx) => [o.value, idx]));
-		values.sort((a, b) => {
-			const ia = orderMap.has(a.value) ? orderMap.get(a.value)! : Number.MAX_SAFE_INTEGER;
-			const ib = orderMap.has(b.value) ? orderMap.get(b.value)! : Number.MAX_SAFE_INTEGER;
-			return ia - ib;
-		});
-
-		values.forEach((cfg, i) => {
-			const isFirst = i === 0;
-			const isLast = i === values.length - 1;
-			const prow = table.createDiv({ cls: 'cc-gradient-row' });
-
-			renderPointValue(prow, rule, cfg, properties, onChange, refresh);
-
-			if (isFirst || isLast) {
-				// Endpoints: always the gradient start/end colors, always adjustable.
-				const bound = isFirst
-					? { get: () => rule.gradientStart ?? '#4CAF50', set: (c: string) => (rule.gradientStart = c) }
-					: { get: () => rule.gradientEnd ?? '#F44336', set: (c: string) => (rule.gradientEnd = c) };
-				const bgCell = prow.createDiv({ cls: 'cc-gradient-cell' });
-				const bg = new ColorComponent(bgCell);
-				bg.setValue(bound.get());
-				bg.onChange(async (c) => { bound.set(c); updateSwatch(); await onChange(); });
-				const textCell = prow.createDiv({ cls: 'cc-gradient-cell' });
-				const text = new ColorComponent(textCell);
-				text.setValue(isFirst ? (rule.gradientTextStart ?? '#FFFFFF') : (rule.gradientTextEnd ?? '#FFFFFF'));
-				text.onChange(async (c) => {
-					if (isFirst) rule.gradientTextStart = c; else rule.gradientTextEnd = c;
-					await onChange();
-				});
-				prow.createSpan({ text: isFirst ? 'start' : 'end', cls: 'cc-gradient-badge' });
-			} else {
-				renderGradientOverride(prow, cfg, onChange, updateSwatch, (key, autoKey) => colorAt(i, key, autoKey), autoCircles);
-				const rm = prow.createEl('button', { text: '✕', title: 'Remove point', cls: 'cc-gradient-remove' });
-				rm.addEventListener('click', () => {
-					values.splice(i, 1);
-					void onChange();
-					renderPoints();
-				});
-			}
-		});
-
-		// Add a middle point from the property's remaining values. Only show
-		// the "all used" message when the property actually has options to add;
-		// a text property (no options) just has no dropdown to offer.
-		const all = prop?.options?.map(o => o.value) ?? [];
-		const unused = all.filter(v => !values.some(g => g.value === v));
+		const existingValues = getPropertyValues?.(rule.columnId) ?? [];
+		const unused = getUnassignedGradientValues(rule, properties, existingValues);
+		const hasKnownValues = (prop?.options?.length ?? 0) > 0 || existingValues.length > 0;
 		const addLine = containerEl.createDiv({ cls: 'cc-gradient-add' });
-		if (all.length > 0 && unused.length === 0) {
-			addLine.createSpan({ text: 'All property values are on the gradient.', cls: 'cc-props-detail' });
-		} else if (all.length > 0) {
+
+		const insertPoint = (rawValue: string) => {
+			const value = rawValue.trim();
+			if (!value) return;
+			const key = normalizeOptionValue(value);
+			if (values.some(v => normalizeOptionValue(v.value) === key)) return;
+			const cfgNew: GradientValueConfig = { value, auto: true, autoText: true };
+			if (values.length < 2) values.push(cfgNew);
+			else values.splice(values.length - 1, 0, cfgNew);
+			void onChange();
+			renderPoints();
+		};
+
+		if (unused.length > 0) {
 			const addSel = new DropdownComponent(addLine);
 			const opts: Record<string, string> = {};
 			for (const v of unused) opts[v] = v;
 			addSel.addOptions(opts).setValue(unused[0]);
-			const btn = addLine.createEl('button', { text: '+ Add point', cls: 'cc-gradient-add-btn' });
-			btn.addEventListener('click', () => {
-				const cfgNew: GradientValueConfig = { value: addSel.getValue(), auto: true, autoText: true };
-				// Insert before the last point so the gradient stays ordered.
-				values.splice(values.length - 1, 0, cfgNew);
-				void onChange();
-				renderPoints();
-			});
+			const btn = addLine.createEl('button', { text: '+ add point', cls: 'cc-gradient-add-btn' });
+			btn.addEventListener('click', () => insertPoint(addSel.getValue()));
+		} else if (hasKnownValues) {
+			addLine.createSpan({ text: 'All property values are on the gradient.', cls: 'cc-props-detail' });
 		}
+
+		const freeInput = addLine.createEl('input', {
+			type: 'text',
+			placeholder: 'Add value…',
+			cls: 'cc-option-input',
+		});
+		const freeBtn = addLine.createEl('button', { text: '+ add', cls: 'cc-gradient-add-btn' });
+		const commitFree = () => {
+			insertPoint(freeInput.value);
+		};
+		freeBtn.addEventListener('click', commitFree);
+		freeInput.addEventListener('keydown', (e: KeyboardEvent) => {
+			if (e.key === 'Enter') commitFree();
+		});
 	};
 
 	/**
@@ -903,7 +1118,7 @@ function renderGradientEditor(
 			c.el.setAttribute('style', `background:${col};color:${contrastColor(col)}`);
 		}
 		if (values.length < 2) {
-			preview.setAttribute('style', 'background:transparent;color:var(--text-muted)');
+			preview.setCssProps({ background: 'transparent', color: 'var(--text-muted)' });
 			return;
 		}
 		const stops = values.map((_, i) => colorAt(i, 'color', 'auto'));
@@ -927,10 +1142,12 @@ function renderPointValue(
 ): void {
 	const wrap = row.createDiv({ cls: 'cc-gradient-value' });
 	const input = wrap.createEl('input', { type: 'text', placeholder: 'value', cls: 'cc-rule-value', value: cfg.value });
-	input.addEventListener('change', async () => {
-		cfg.value = input.value.trim() || cfg.value;
-		await onChange();
-		refresh();
+	input.addEventListener('change', () => {
+		void (async () => {
+			cfg.value = input.value.trim() || cfg.value;
+			await onChange();
+			refresh();
+		})();
 	});
 }
 
@@ -997,20 +1214,22 @@ function renderColorLock(
 	});
 	setIcon(lockBtn, locked ? 'lock' : 'unlock');
 
-	lockBtn.addEventListener('click', async () => {
-		if (locked) {
-			// Unlock: default the override to the auto-picked color. Compute it
-			// BEFORE flipping cfg.auto, since colorAt() treats an unlocked value
-			// with a stored color as an override.
-			const autoColor = getAutoColor();
-			if (autoKey === 'auto') { cfg.auto = false; cfg.color = autoColor; }
-			else { cfg.autoText = false; cfg.textColor = autoColor; }
-		} else {
-			if (autoKey === 'auto') cfg.auto = true; else cfg.autoText = true;
-		}
-		renderColorLock(cell, key, autoKey, cfg, onChange, updateSwatch, getAutoColor, autoCircles);
-		updateSwatch();
-		await onChange();
+	lockBtn.addEventListener('click', () => {
+		void (async () => {
+			if (locked) {
+				// Unlock: default the override to the auto-picked color. Compute it
+				// BEFORE flipping cfg.auto, since colorAt() treats an unlocked value
+				// with a stored color as an override.
+				const autoColor = getAutoColor();
+				if (autoKey === 'auto') { cfg.auto = false; cfg.color = autoColor; }
+				else { cfg.autoText = false; cfg.textColor = autoColor; }
+			} else {
+				if (autoKey === 'auto') cfg.auto = true; else cfg.autoText = true;
+			}
+			renderColorLock(cell, key, autoKey, cfg, onChange, updateSwatch, getAutoColor, autoCircles);
+			updateSwatch();
+			await onChange();
+		})();
 	});
 }
 
@@ -1039,27 +1258,22 @@ export interface ColorRulesTabOptions {
 	seedDefaults?: boolean;
 	/** Optional extra description rendered under the heading. */
 	description?: string;
+	getPropertyValues?: (columnId: string) => string[];
 }
 
 /** Shared "Color Rules" tab body used by both Settings and Customize. */
 export function renderColorRulesTab(app: App, containerEl: HTMLElement, opts: ColorRulesTabOptions): void {
-	containerEl.createEl('h3', { text: 'Color Rules' });
+	containerEl.createEl('h3', { text: 'Color rules' });
 	containerEl.createEl('p', {
 		text: opts.description ?? 'Cards are colored by the first matching rule (highest priority first). Each rule either matches a condition or colors a property by gradient over its values.',
 		cls: 'setting-item-description',
 	});
 
 	if (opts.seedDefaults && opts.rules.length === 0) {
-		// Seed the built-in example rules, but only for properties that
-		// actually exist in the schema (matched case-insensitively), and remap
-		// each rule's columnId to the real property id. This avoids showing a
-		// rule on a non-existent "priority" when the schema uses "Priority".
-		const byLower = new Map((opts.properties ?? []).map(p => [p.id.toLowerCase(), p.id]));
-		const seeded = DEFAULT_COLOR_RULES
-			.map(r => ({ ...r }))
-			.filter(r => byLower.has(r.columnId.toLowerCase()))
-			.map(r => ({ ...r, columnId: byLower.get(r.columnId.toLowerCase())! }));
-		opts.rules.push(...seeded);
+		// Generate dynamic default rules based on properties found in files.
+		// Creates 1 condition rule (for property with 2 values) and 1 gradient rule (for property with "prio" in name).
+		const generated = generateDefaultColorRules(opts.properties ?? []);
+		opts.rules.push(...generated);
 		void opts.onChange();
 	}
 
@@ -1067,7 +1281,8 @@ export function renderColorRulesTab(app: App, containerEl: HTMLElement, opts: Co
 	table.createDiv({ cls: 'cc-props-header' })
 		.createSpan({ text: 'Rule · Type · Match / Gradient · Priority' });
 
-	for (const rule of opts.rules) {
+	for (let i = 0; i < opts.rules.length; i++) {
+		const rule = opts.rules[i];
 		renderColorRuleRow(
 			app,
 			table,
@@ -1091,7 +1306,16 @@ export function renderColorRulesTab(app: App, containerEl: HTMLElement, opts: Co
 				opts.rules.forEach((r, i) => { r.priority = opts.rules.length - i; });
 				void opts.onChange();
 				opts.refresh();
-			}
+			},
+			(fromIndex, toIndex) => {
+				if (fromIndex < 0 || toIndex < 0 || fromIndex >= opts.rules.length || toIndex >= opts.rules.length) return;
+				const [moved] = opts.rules.splice(fromIndex, 1);
+				opts.rules.splice(toIndex, 0, moved);
+				opts.rules.forEach((r, i) => { r.priority = opts.rules.length - i; });
+				void opts.onChange();
+				opts.refresh();
+			},
+			opts.getPropertyValues
 		);
 	}
 

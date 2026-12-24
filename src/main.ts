@@ -6,12 +6,14 @@ import { ColorCoderPickerModal } from './modals/ColorCoderPickerModal';
 import { QuickAddModal } from './modals/QuickAddModal';
 import { openCreateBoardPicker } from './modals/FolderPickerModal';
 import { NotionImportModal } from './modals/NotionImportModal';
+import { OnboardingModal } from './modals/OnboardingModal';
 
 export default class ColorCoderPlugin extends Plugin {
 	settings: ColorCoderSettings;
 	manager: ColorCoderManager;
 
 	private _redirecting = false;
+	private refreshTimer: number | null = null;
 
 	async onload() {
 		await this.loadSettings();
@@ -31,13 +33,13 @@ export default class ColorCoderPlugin extends Plugin {
 			leaf => new ColorCoderView(leaf, this)
 		);
 
-		this.addRibbonIcon('table', 'ColorCoder Tables', () => {
+		this.addRibbonIcon('table', 'ColorCoder tables', () => {
 			this.openColorCoderPicker();
 		});
 
 		this.addCommand({
 			id: 'open-colorcoder',
-			name: 'Open ColorCoder Board',
+			name: 'Open ColorCoder board',
 			callback: async () => {
 				await this.openOrCreateBoard();
 			},
@@ -45,7 +47,7 @@ export default class ColorCoderPlugin extends Plugin {
 
 		this.addCommand({
 			id: 'create-colorcoder',
-			name: 'Create ColorCoder Board',
+			name: 'Create ColorCoder board',
 			callback: () => {
 				openCreateBoardPicker(this.app, async folderPath => {
 					await this.createAndOpenBoard(folderPath);
@@ -55,7 +57,7 @@ export default class ColorCoderPlugin extends Plugin {
 
 		this.addCommand({
 			id: 'import-notion-export',
-			name: 'Import Notion Export',
+			name: 'Import Notion export',
 			callback: () => {
 				new NotionImportModal(this.app, this.manager).open();
 			},
@@ -63,7 +65,7 @@ export default class ColorCoderPlugin extends Plugin {
 
 		this.addCommand({
 			id: 'quick-add-task',
-			name: 'Quick Add Task',
+			name: 'Quick add task',
 			callback: () => {
 				this.openQuickAdd();
 			},
@@ -118,30 +120,31 @@ export default class ColorCoderPlugin extends Plugin {
 		const refreshOnTaskChange = (file: TFile) => {
 			if (this.manager.isBoardFile(file)) return;
 			if (!file.path.toLowerCase().endsWith('.md')) return;
-			this.app.workspace.iterateAllLeaves(leaf => {
-				if (leaf.view instanceof ColorCoderView) {
-					void (leaf.view as ColorCoderView).refresh();
-				}
-			});
+			this.scheduleBoardRefresh();
 		};
 		this.registerEvent(this.app.vault.on('modify', refreshOnTaskChange));
 		this.registerEvent(this.app.vault.on('create', refreshOnTaskChange));
 		this.registerEvent(this.app.vault.on('delete', refreshOnTaskChange));
 		this.registerEvent(this.app.vault.on('rename', (file: TFile, oldPath: string) => {
-			// Handle board file rename
+			let renamedBoard = false;
 			this.app.workspace.iterateAllLeaves(leaf => {
 				if (leaf.view instanceof ColorCoderView) {
-					const boardFile = (leaf.view as ColorCoderView).getBoardFile();
+					const boardFile = leaf.view.getBoardFile();
 					if (boardFile && oldPath === boardFile.path) {
-						(leaf.view as ColorCoderView).setBoardFile(file);
+						renamedBoard = true;
+						void leaf.view.setBoardFile(file);
 					}
 				}
 			});
+			if (!renamedBoard) refreshOnTaskChange(file);
 		}));
 	}
 
 	onunload() {
-		// Cleanup if needed
+		if (this.refreshTimer !== null) {
+			window.clearTimeout(this.refreshTimer);
+			this.refreshTimer = null;
+		}
 	}
 
 	async loadSettings() {
@@ -160,9 +163,17 @@ export default class ColorCoderPlugin extends Plugin {
 	refreshAllBoards() {
 		this.app.workspace.iterateAllLeaves(leaf => {
 			if (leaf.view instanceof ColorCoderView) {
-				void (leaf.view as ColorCoderView).refresh();
+				void leaf.view.refresh();
 			}
 		});
+	}
+
+	private scheduleBoardRefresh(): void {
+		if (this.refreshTimer !== null) window.clearTimeout(this.refreshTimer);
+		this.refreshTimer = window.setTimeout(() => {
+			this.refreshTimer = null;
+			this.refreshAllBoards();
+		}, 150);
 	}
 
 	openQuickAdd() {
@@ -174,10 +185,12 @@ export default class ColorCoderPlugin extends Plugin {
 			return;
 		}
 
-		new ColorCoderPickerModal(this.app, boards, async file => {
-			const config = await this.manager.readConfig(file);
-			const fieldNames = await this.manager.getEffectiveFieldNames(file, config);
-			new QuickAddModal(this.app, this.manager, file, config.schema, undefined, fieldNames).open();
+		new ColorCoderPickerModal(this.app, boards, file => {
+			void (async () => {
+				const config = await this.manager.readConfig(file);
+				const fieldNames = await this.manager.getEffectiveFieldNames(file, config);
+				new QuickAddModal(this.app, this.manager, file, config.schema, fieldNames).open();
+			})();
 		}).open();
 	}
 
@@ -235,9 +248,46 @@ export default class ColorCoderPlugin extends Plugin {
 			const boardFile = await this.manager.createBoard(folderPath);
 			const leaf = this.app.workspace.getLeaf('tab');
 			await this.openBoardInLeaf(leaf, boardFile);
+
+			// Show onboarding modal after first board creation if not completed
+			if (!this.settings.hasCompletedOnboarding) {
+				this.showOnboarding(boardFile);
+			}
 		} catch (e) {
 			new Notice(String(e));
 		}
+	}
+
+	private showOnboarding(boardFile: TFile): void {
+		const existingRules = this.settings.colorRules ?? [];
+
+		new OnboardingModal(this.app, this.manager, boardFile, existingRules, result => {
+			void (async () => {
+				if (result.completed) {
+					this.settings.colorRules = result.colorRules;
+					await this.manager.updateBoardConfig(boardFile, config => ({
+						...config,
+						colorRules: result.colorRules.map(r => ({ ...r })),
+					}));
+					new Notice('Default color rules saved!');
+				}
+				if (result.completed || result.dismissed) {
+					this.settings.hasCompletedOnboarding = true;
+				}
+				await this.saveSettings();
+				this.refreshAllBoards();
+			})();
+		}).open();
+	}
+
+	reopenOnboarding(): void {
+		const active = this.app.workspace.getActiveViewOfType(ColorCoderView)?.getBoardFile() ?? null;
+		const board = active ?? this.manager.getAllBoards()[0] ?? null;
+		if (!board) {
+			new Notice('Create a ColorCoder board first.');
+			return;
+		}
+		this.showOnboarding(board);
 	}
 
 	async openBoardInLeaf(leaf: WorkspaceLeaf, file: TFile) {

@@ -1,13 +1,19 @@
 import { describe, it, expect } from 'vitest';
 import * as React from 'react';
 import { renderToString } from 'react-dom/server';
-import { readFileSync, readdirSync, existsSync } from 'fs';
-import { join } from 'path';
+import { Platform } from 'obsidian';
 import BoardView from './BoardView';
 import { BoardCard } from './BoardCard';
 import { BoardColumn } from './BoardColumn';
 import { TaskFileSchema } from '../types/task-schema';
-import { BoardConfig, DEFAULT_VIEW } from '../types/index';
+import { DEFAULT_VIEW } from '../types/index';
+
+async function loadNodeModules() {
+	if (!Platform.isDesktop) throw new Error('Node modules are only available on desktop');
+	const fs = await import('node:fs');
+	const path = await import('node:path');
+	return { fs, path };
+}
 
 const DIR = 'Sample Obsidian Vault/Sample post-export files/Notion/Export-90c0da9d-673d-4030-b1bf-9f0d84343ea2/Rzeczy do zrobienia/Gdziekolwiek';
 
@@ -34,25 +40,26 @@ const view = {
 };
 
 describe('BoardView SSR smoke test (real Notion data)', () => {
-	it('renders HTML with cards when given real task data', () => {
-		if (!existsSync(DIR)) {
-			console.log('Skipping: test data directory not found at', DIR);
+	it('renders HTML with cards when given real task data', async () => {
+		const { fs, path } = await loadNodeModules();
+		if (!fs.existsSync(DIR)) {
+			console.debug('Skipping: test data directory not found at', DIR);
 			return;
 		}
-		const files = readdirSync(DIR).filter(f => f.endsWith('.md') && !f.endsWith('-board.md'));
+		const files = fs.readdirSync(DIR).filter(f => f.endsWith('.md') && !f.endsWith('-board.md'));
 		if (files.length === 0) {
-			console.log('Skipping: no task files found in', DIR);
+			console.debug('Skipping: no task files found in', DIR);
 			return;
 		}
 		const tasks: TaskFileSchema[] = files.map((f, i) => {
-			const fm = parseFrontmatterInline(readFileSync(join(DIR, f), 'utf8'));
+			const fm = parseFrontmatterInline(fs.readFileSync(path.join(DIR, f), 'utf8'));
 			return {
-				_file: join(DIR, f),
+				_file: path.join(DIR, f),
 				_title: f.replace(/\.md$/i, ''),
 				id: `task-${i}`,
 				title: f.replace(/\.md$/i, ''),
-				status: (fm['status'] ?? fm['Status'] ?? 'todo') as any,
-				priority: (fm['priority'] ?? fm['Priority'] ?? 'medium') as any,
+				status: fm['status'] ?? fm['Status'] ?? 'todo',
+				priority: fm['priority'] ?? fm['Priority'] ?? 'medium',
 				timeRemaining: fm['timeRemaining'] ?? fm['Time'] ?? '',
 				projectId: '',
 				tags: [],
@@ -67,17 +74,16 @@ describe('BoardView SSR smoke test (real Notion data)', () => {
 		const html = renderToString(
 			React.createElement(BoardView, {
 				tasks,
-				boardConfig: { schema: [], views: [view] } as BoardConfig,
 				view,
 				colorRules: [],
 				properties: Object.keys(tasks[0]),
 			})
 		);
 
-		console.log('HTML length:', html.length);
-		console.log('Has board-view:', html.includes('board-view'));
-		console.log('Has toolbar:', html.includes('board-toolbar'));
-		console.log('Has cards:', (html.match(/board-card/g) ?? []).length);
+		console.debug('HTML length:', html.length);
+		console.debug('Has board-view:', html.includes('board-view'));
+		console.debug('Has toolbar:', html.includes('board-toolbar'));
+		console.debug('Has cards:', (html.match(/board-card/g) ?? []).length);
 
 		expect(html).toContain('board-view');
 		expect(html).toContain('board-toolbar');
@@ -160,7 +166,6 @@ describe('BoardView SSR smoke test (real Notion data)', () => {
 				onCardDragStart: () => () => {},
 				onCardDragEnd: () => {},
 				onColumnDrop: () => () => {},
-				onColumnDragOver: () => {},
 				pageSize: 2,
 			})
 		);
@@ -194,7 +199,6 @@ describe('BoardView SSR smoke test (real Notion data)', () => {
 				onCardDragStart: () => () => {},
 				onCardDragEnd: () => {},
 				onColumnDrop: () => () => {},
-				onColumnDragOver: () => {},
 				pageSize: 0,
 			})
 		);

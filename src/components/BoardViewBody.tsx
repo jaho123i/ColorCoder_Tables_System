@@ -5,6 +5,11 @@ import { BoardColumn } from './BoardColumn';
 import { BoardSwimlane } from './BoardSwimlane';
 import { BoardColumnData, BoardSwimlaneData } from '../hooks/useBoardData';
 import { DragAndDropHandlers } from '../hooks/useDragAndDrop';
+import {
+	computeAutoScrollDelta,
+	resolveBottomInset,
+	resolveViewportHeight,
+} from '../core/drag-autoscroll';
 
 export interface BoardViewBodyProps {
 	columns: BoardColumnData[];
@@ -40,27 +45,19 @@ export default ({ columns, swimlanes, colorFor, dnd, onCardClick, onBodyPreview,
 			return;
 		}
 		const rect = container.getBoundingClientRect();
-		const scrollThreshold = 80; // Larger threshold for earlier scroll start
-		const maxScrollSpeed = 15; // Max pixels per frame
-		const distanceFromTop = pos.y - rect.top;
-		const distanceFromBottom = rect.bottom - pos.y;
+		const delta = computeAutoScrollDelta({
+			pointerY: pos.y,
+			containerTop: rect.top,
+			containerBottom: rect.bottom,
+			viewportHeight: resolveViewportHeight(activeWindow),
+			bottomInset: resolveBottomInset(activeDocument, activeWindow),
+			canScrollUp: container.scrollTop > 0.5,
+			canScrollDown: container.scrollTop + container.clientHeight < container.scrollHeight - 0.5,
+		});
 
-		let scrollAmount = 0;
-		if (distanceFromTop < scrollThreshold && container.scrollTop > 0) {
-			// Ease in/out: slow at edge, fast in middle, slow at end
-			const progress = 1 - distanceFromTop / scrollThreshold;
-			// Smoothstep for ease-in-out: 3p^2 - 2p^3
-			const eased = progress * progress * (3 - 2 * progress);
-			scrollAmount = -maxScrollSpeed * eased;
-		} else if (distanceFromBottom < scrollThreshold && container.scrollTop + container.clientHeight < container.scrollHeight) {
-			const progress = 1 - distanceFromBottom / scrollThreshold;
-			const eased = progress * progress * (3 - 2 * progress);
-			scrollAmount = maxScrollSpeed * eased;
-		}
-
-		if (scrollAmount !== 0) {
-			container.scrollTop += scrollAmount;
-			scrollFrameRef.current = requestAnimationFrame(scrollLoop);
+		if (delta !== 0) {
+			container.scrollTop += delta;
+			scrollFrameRef.current = window.requestAnimationFrame(scrollLoop);
 		} else {
 			scrollFrameRef.current = null;
 		}
@@ -73,7 +70,7 @@ export default ({ columns, swimlanes, colorFor, dnd, onCardClick, onBodyPreview,
 		if (isDraggingRef.current) {
 			mousePosRef.current = { y: e.clientY };
 			if (!scrollFrameRef.current) {
-				scrollFrameRef.current = requestAnimationFrame(scrollLoop);
+				scrollFrameRef.current = window.requestAnimationFrame(scrollLoop);
 			}
 		}
 	}, [scrollLoop]);
@@ -83,7 +80,7 @@ export default ({ columns, swimlanes, colorFor, dnd, onCardClick, onBodyPreview,
 		isDraggingRef.current = false;
 		mousePosRef.current = null;
 		if (scrollFrameRef.current) {
-			cancelAnimationFrame(scrollFrameRef.current);
+			window.cancelAnimationFrame(scrollFrameRef.current);
 			scrollFrameRef.current = null;
 		}
 	}, []);
@@ -91,8 +88,8 @@ export default ({ columns, swimlanes, colorFor, dnd, onCardClick, onBodyPreview,
 	// Set up global listeners when drag starts.
 	const handleDragStart = React.useCallback(() => {
 		isDraggingRef.current = true;
-		document.addEventListener('dragover', handleGlobalDragOver);
-		document.addEventListener('dragend', handleGlobalDragEnd);
+		activeDocument.addEventListener('dragover', handleGlobalDragOver);
+		activeDocument.addEventListener('dragend', handleGlobalDragEnd);
 	}, [handleGlobalDragOver, handleGlobalDragEnd]);
 
 	const handleDragOver = React.useCallback((e: React.DragEvent) => {
@@ -100,7 +97,7 @@ export default ({ columns, swimlanes, colorFor, dnd, onCardClick, onBodyPreview,
 		e.dataTransfer.dropEffect = 'move';
 		mousePosRef.current = { y: e.clientY };
 		if (!scrollFrameRef.current) {
-			scrollFrameRef.current = requestAnimationFrame(scrollLoop);
+			scrollFrameRef.current = window.requestAnimationFrame(scrollLoop);
 		}
 	}, [scrollLoop]);
 
@@ -108,7 +105,7 @@ export default ({ columns, swimlanes, colorFor, dnd, onCardClick, onBodyPreview,
 		if (!e.currentTarget.contains(e.relatedTarget as Node)) {
 			mousePosRef.current = null;
 			if (scrollFrameRef.current) {
-				cancelAnimationFrame(scrollFrameRef.current);
+				window.cancelAnimationFrame(scrollFrameRef.current);
 				scrollFrameRef.current = null;
 			}
 		}
@@ -117,16 +114,16 @@ export default ({ columns, swimlanes, colorFor, dnd, onCardClick, onBodyPreview,
 	const handleDropCapture = React.useCallback(() => {
 		mousePosRef.current = null;
 		if (scrollFrameRef.current) {
-			cancelAnimationFrame(scrollFrameRef.current);
+			window.cancelAnimationFrame(scrollFrameRef.current);
 			scrollFrameRef.current = null;
 		}
 	}, []);
 
 	React.useEffect(() => {
 		return () => {
-			if (scrollFrameRef.current) cancelAnimationFrame(scrollFrameRef.current);
-			document.removeEventListener('dragover', handleGlobalDragOver);
-			document.removeEventListener('dragend', handleGlobalDragEnd);
+			if (scrollFrameRef.current) window.cancelAnimationFrame(scrollFrameRef.current);
+			activeDocument.removeEventListener('dragover', handleGlobalDragOver);
+			activeDocument.removeEventListener('dragend', handleGlobalDragEnd);
 		};
 	}, [handleGlobalDragOver, handleGlobalDragEnd]);
 
@@ -187,7 +184,6 @@ export default ({ columns, swimlanes, colorFor, dnd, onCardClick, onBodyPreview,
 					onCardDragStart={dnd.onCardDragStart}
 					onCardDragEnd={dnd.onCardDragEnd}
 					onColumnDrop={dnd.onColumnDrop}
-					onColumnDragOver={dnd.onColumnDragOver}
 					onCardClick={onCardClick}
 					onBodyPreview={onBodyPreview}
 					onFieldClick={onFieldClick}
@@ -198,6 +194,10 @@ export default ({ columns, swimlanes, colorFor, dnd, onCardClick, onBodyPreview,
 					colorGroupPanels={colorGroupPanels}
 					color={column.color}
 					swimlaneId={undefined}
+					dragIndicator={dnd.dragIndicator}
+					updateDropTarget={dnd.updateDropTarget}
+					clearDropIndicator={dnd.clearDropIndicator}
+					onCardTouchStart={dnd.onCardTouchStart}
 				/>
 			))}
 		</div>

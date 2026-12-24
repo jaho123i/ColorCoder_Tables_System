@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { TaskFileSchema } from '../types/task-schema';
 import { ColorOutput } from '../core/color-coding';
+import { valueToString } from '../core/value-utils';
 
 export interface BoardCardProps {
 	task: TaskFileSchema;
@@ -15,7 +16,7 @@ export interface BoardCardProps {
 }
 
 const CARD_SKIP_FIELDS = new Set([
-	'_file', '_title', '_body', 'id', 'title', 'createdAt', 'updatedAt', 'projectId', 'tags',
+	'_file', '_title', '_body', 'id', 'title', 'createdAt', 'updatedAt',
 ]);
 
 export const BoardCard = ({ task, color, draggable, onDragStart, onDragEnd, onClick, onBodyPreview, onFieldClick, fields = [] }: BoardCardProps) => {
@@ -45,7 +46,7 @@ export const BoardCard = ({ task, color, draggable, onDragStart, onDragEnd, onCl
 						const value = task[field];
 						if (value === undefined || value === null || value === '') return null;
 						if (CARD_SKIP_FIELDS.has(field)) return null;
-						const str = Array.isArray(value) ? value.join(', ') : String(value);
+						const str = valueToString(value);
 						if (!str) return null;
 						return (
 							<span

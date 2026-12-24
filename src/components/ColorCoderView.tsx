@@ -1,21 +1,39 @@
-import { TFile, WorkspaceLeaf, View } from 'obsidian';
+import { OpenViewState, TFile, WorkspaceLeaf, View } from 'obsidian';
 import * as React from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { TaskFileSchema } from '../types/task-schema';
 import { BoardConfig, DEFAULT_BOARD_CONFIG, ColorRule, ViewConfig, DEFAULT_VIEW } from '../types/index';
 import BoardView from './BoardView';
-import { resolveGroupField } from '../hooks/useBoardData';
+import { buildColumns, buildSwimlanes, resolveGroupField } from '../hooks/useBoardData';
+import { DropGroup, applyTaskMoveToOrder, resolveInsertionAnchor } from '../core/drop-target';
 import { ErrorBoundary } from './ErrorBoundary';
 import { CustomizeBoardModal } from '../modals/CustomizeBoardModal';
 import { QuickAddModal } from '../modals/QuickAddModal';
 import { BodyPreviewModal } from '../modals/BodyPreviewModal';
 import { FieldValueModal } from '../modals/FieldValueModal';
 import { inferPropertyType } from '../core/property-types';
+import { valueToString } from '../core/value-utils';
+import type ColorCoderPlugin from '../main';
+
+interface CapacitorListener {
+	remove: () => void;
+}
+
+interface CapacitorApp {
+	addListener: (event: string, callback: () => void) => CapacitorListener;
+}
+
+interface CapacitorWindow extends Window {
+	Capacitor?: {
+		Plugins?: {
+			App?: CapacitorApp;
+		};
+	};
+}
 
 export const VIEW_TYPE_COLORCODER = 'colorcoder-view';
 
 export class ColorCoderView extends View {
-	app: any;
 	icon: string = 'table';
 
 	private root: Root | null = null;
@@ -26,11 +44,10 @@ export class ColorCoderView extends View {
 	/** Task tabs opened from this board, in order — closed by the back action. */
 	private taskLeaves: WorkspaceLeaf[] = [];
 	/** Capacitor back-button listener (Android system back); removed on close. */
-	private capacitorBackListener: { remove: () => void } | null = null;
+	private capacitorBackListener: CapacitorListener | null = null;
 
-	constructor(leaf: WorkspaceLeaf, private plugin: any) {
+	constructor(leaf: WorkspaceLeaf, private plugin: ColorCoderPlugin) {
 		super(leaf);
-		this.app = plugin?.app ?? null;
 	}
 
 	getViewType(): string {
@@ -53,42 +70,17 @@ export class ColorCoderView extends View {
 		this.root = createRoot(container);
 		await this.loadAndRender();
 
-		// Live refresh: re-render when a task file in the board's folder
-		// changes (edits, drag&drop, Quick Add) so the board stays in sync.
-		// The board file itself is skipped — its own handlers re-render.
-		const onFileChanged = (file: TFile) => {
-			if (!this.boardFile || !this.app?.vault) return;
-			if (file.path === this.boardFile.path) return;
-			const folder = this.boardFile.parent?.path ?? '';
-			if (!file.path.startsWith(folder)) return;
-			void this.loadAndRender();
-		};
-		this.registerEvent(this.app.vault.on('modify', onFileChanged));
-		this.registerEvent(this.app.vault.on('create', onFileChanged));
-		this.registerEvent(this.app.vault.on('delete', onFileChanged));
-		this.registerEvent(this.app.vault.on('rename', (file: TFile, oldPath: string) => {
-			// The board file itself was renamed (Customize → General): adopt the
-			// new TFile so the view keeps reading the board's real config instead
-			// of falling back to defaults on a stale path.
-			if (this.boardFile && oldPath === this.boardFile.path) {
-				this.boardFile = file;
-				void this.loadAndRender();
-				return;
-			}
-			onFileChanged(file);
-		}));
-
 		// Back navigation: close the most recent task tab and return to the
 		// board. Two back sources:
 		//  - PC: the mouse side back button fires `popstate`.
 		//  - Android: the system back button does NOT reliably fire popstate
 		//    (Obsidian mobile is a Capacitor app), so we also listen to
 		//    Capacitor's backButton event.
-		this.registerDomEvent(window, 'popstate', () => {
+		this.registerDomEvent(activeWindow, 'popstate', () => {
 			this.closeTaskTab();
 		});
-		const capacitorApp = (window as any)?.Capacitor?.Plugins?.App;
-		if (capacitorApp?.addListener) {
+		const capacitorApp = (activeWindow as CapacitorWindow).Capacitor?.Plugins?.App;
+		if (capacitorApp) {
 			this.capacitorBackListener = capacitorApp.addListener('backButton', () => {
 				this.closeTaskTab();
 			});
@@ -128,9 +120,13 @@ export class ColorCoderView extends View {
 		};
 	}
 
-	async setState(state: any, _result?: any): Promise<void> {
-		if (state?.boardFilePath) {
-			const file = this.app?.vault?.getFileByPath(state.boardFilePath) ?? null;
+	async setState(state: unknown, _result?: unknown): Promise<void> {
+		const boardFilePath =
+			typeof state === 'object' && state !== null && 'boardFilePath' in state
+				? (state as { boardFilePath?: unknown }).boardFilePath
+				: undefined;
+		if (typeof boardFilePath === 'string') {
+			const file = this.app.vault.getFileByPath(boardFilePath);
 			if (file) await this.setBoardFile(file);
 		}
 	}
@@ -247,13 +243,14 @@ export class ColorCoderView extends View {
 	private async openQuickAdd(config: BoardConfig): Promise<void> {
 		if (!this.boardFile) return;
 		const manager = this.plugin?.manager;
+		if (!manager) return;
 		// Board schema wins; otherwise fall back to the properties defined in Settings.
 		const schema =
 			config.schema && config.schema.length > 0
 				? config.schema
 				: (this.plugin?.settings?.defaultBoardConfig?.schema ?? []);
-		const fieldNames = await manager?.getEffectiveFieldNames(this.boardFile, config);
-		new QuickAddModal(this.app, manager, this.boardFile, schema, undefined, fieldNames).open();
+		const fieldNames = await manager.getEffectiveFieldNames(this.boardFile, config);
+		new QuickAddModal(this.app, manager, this.boardFile, schema, fieldNames).open();
 	}
 
 	private async openTaskFile(task: TaskFileSchema): Promise<void> {
@@ -270,10 +267,10 @@ export class ColorCoderView extends View {
 			// (which fires alongside our Capacitor listener).
 			await leaf.setViewState(
 				{ type: VIEW_TYPE_COLORCODER, state: { boardFilePath: this.boardFile?.path ?? null } },
-				{},
 				{ history: true }
 			);
-			await leaf.openFile(file, { history: true });
+			const openState: OpenViewState & { history?: boolean } = { history: true };
+			await leaf.openFile(file, openState);
 			this.taskLeaves.push(leaf);
 			history.pushState({ colorcoder: 'task' }, '');
 		}
@@ -286,7 +283,7 @@ export class ColorCoderView extends View {
 
 	/** Edit a card property's value inline (clicked a pill on the tile). */
 	private openFieldValue(task: TaskFileSchema, field: string, config: BoardConfig): void {
-		if (!this.app) return;
+		if (!this.app || !this.boardFile) return;
 		// Board schema wins (type + options); otherwise infer the type from the
 		// current value so the editor still picks the right control.
 		const prop =
@@ -309,7 +306,7 @@ export class ColorCoderView extends View {
 			: DEFAULT_VIEW;
 		this.currentView = view;
 		this.currentConfig = config;
-		const colorRules: ColorRule[] = config.colorRules ?? [];
+		const colorRules: ColorRule[] = config.colorRules ?? this.plugin?.settings?.colorRules ?? [];
 		const properties = manager?.getAvailableProperties(this.tasks) ?? [];
 		// Option order of the group-by property, for "Stable" column ordering.
 		const groupByColumnId = resolveGroupField(view, properties);
@@ -327,7 +324,6 @@ export class ColorCoderView extends View {
 				null,
 				React.createElement(BoardView, {
 					tasks: this.tasks,
-					boardConfig: config,
 					view,
 					colorRules,
 					properties,
@@ -340,7 +336,7 @@ export class ColorCoderView extends View {
 					onSwimlaneByChange: (property: string) => void this.handleSwimlaneByChange(property),
 					onToggleColumnHidden: (columnId: string) => void this.handleToggleColumnHidden(columnId),
 					onCustomize: () => this.openCustomize(),
-					onAddTask: () => this.openQuickAdd(config),
+					onAddTask: () => void this.openQuickAdd(config),
 					onCardClick: (task: TaskFileSchema) => void this.openTaskFile(task),
 					onBodyPreview: (task: TaskFileSchema) => this.openBodyPreview(task),
 					onFieldClick: (task: TaskFileSchema, field: string) => this.openFieldValue(task, field, config),
@@ -369,33 +365,42 @@ export class ColorCoderView extends View {
 								swimlaneValue = swimlaneId.slice(swimlaneId.indexOf(':') + 1);
 							}
 						}
-						if (manager) {
-							// Persist per-group card order: remove the task from every
-							// group's order, then insert it before the drop target (or
-							// at the bottom when dropped on the header/empty space).
-							const order = { ...(this.currentView.boardTaskOrder ?? {}) };
-							for (const key of Object.keys(order)) {
-								order[key] = order[key].filter(f => f !== taskFile);
-							}
-							// Seed the target column's order with every task currently
-							// in it, so the drop position resolves even when the target
-							// card was never explicitly ordered (otherwise indexOf
-							// returns -1 and the card lands at the bottom).
-							const inColumn = this.tasks
-								.filter(t => {
-									const v = t[field];
-									return value === ''
-										? (v === undefined || v === null || v === '')
-										: String(v) === value;
-								})
-								.map(t => t._file);
-							const current = order[toColumnId] ?? [];
-							const full = [...current, ...inColumn.filter(f => !current.includes(f))];
-							const idx = beforeTaskFile ? full.indexOf(beforeTaskFile) : -1;
-							order[toColumnId] =
-								idx >= 0
-									? [...full.slice(0, idx), taskFile, ...full.slice(idx)]
-									: [...full, taskFile];
+						if (manager && this.boardFile) {
+							const boardFile = this.boardFile;
+							const task = this.tasks.find(t => t._file === taskFile) ?? null;
+							const groupKeyOf = (fieldName: string, raw: unknown): string => {
+								const str = raw === undefined || raw === null || raw === '' ? '' : valueToString(raw).trim();
+								return str === '' ? `__ungrouped__:${fieldName}` : `${fieldName}:${str}`;
+							};
+							const fromGroup: DropGroup | null = task
+								? {
+										swimlaneId: swimlaneField ? groupKeyOf(swimlaneField, task[swimlaneField]) : null,
+										columnId: groupKeyOf(field, task[field]),
+								  }
+								: null;
+							const toGroup: DropGroup = { swimlaneId: swimlaneId ?? null, columnId: toColumnId };
+							const destinationFiles = (
+								swimlaneId
+									? buildSwimlanes(this.tasks, this.currentView, colorRules, propertyOptions, properties)
+											.find(lane => lane.id === swimlaneId)
+											?.columns.find(col => col.id === toColumnId)?.tasks
+									: buildColumns(this.tasks, this.currentView, this.tasks, colorRules, propertyOptions, properties)
+											.find(col => col.id === toColumnId)?.tasks
+							)?.map(t => t._file) ?? [];
+							const anchor = resolveInsertionAnchor({
+								taskFile,
+								fromGroup,
+								toGroup,
+								beforeTaskFile: beforeTaskFile ?? null,
+								destinationFiles,
+							});
+							const order = applyTaskMoveToOrder({
+								order: this.currentView.boardTaskOrder ?? {},
+								taskFile,
+								toColumnId,
+								anchor,
+								destinationFiles,
+							});
 							// Optimistic local update: modify the task in-memory so the
 							// board re-renders instantly without a full reload.
 							const taskIdx = this.tasks.findIndex(t => t._file === taskFile);
@@ -411,17 +416,17 @@ export class ColorCoderView extends View {
 							this.currentView = { ...this.currentView, boardTaskOrder: order };
 							// Persist to disk — AWAIT the field updates so the optimistic
 							// state doesn't get reverted by a re-render before the write completes.
-							await manager.updateViewConfig(this.boardFile, (v: ViewConfig) => ({
+							await manager.updateViewConfig(boardFile, (v: ViewConfig) => ({
 								...v,
 								boardTaskOrder: order,
 							}));
-							await manager.updateTaskField(this.boardFile, taskFile, field, value);
+							await manager.updateTaskField(boardFile, taskFile, field, value);
 							if (swimlaneField && swimlaneValue !== undefined) {
-								await manager.updateTaskField(this.boardFile, taskFile, swimlaneField, swimlaneValue);
+								await manager.updateTaskField(boardFile, taskFile, swimlaneField, swimlaneValue);
 							}
 							// Reload board config to pick up any schema changes (e.g. new select options
 							// adopted via autoAdoptSelectValue) and re-render.
-							const updatedConfig = await manager.readConfig(this.boardFile);
+							const updatedConfig = await manager.readConfig(boardFile);
 							this.currentConfig = updatedConfig;
 							this.renderBoard(updatedConfig);
 						}

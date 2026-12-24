@@ -1,6 +1,7 @@
 import { App, Modal, Notice, TFolder, TFile } from 'obsidian';
 import { FolderPickerModal } from './FolderPickerModal';
 import { parseNotionTask } from '../core/notion-importer';
+import type { ColorCoderManager } from '../core/ColorCoderManager';
 
 /**
  * Import a Notion Markdown export into a ColorCoder board.
@@ -13,21 +14,22 @@ import { parseNotionTask } from '../core/notion-importer';
  *  4. A board file is created in the destination folder.
  */
 export class NotionImportModal extends Modal {
-	constructor(app: App, private manager: any) {
+	constructor(app: App, private manager: ColorCoderManager) {
 		super(app);
 	}
 
 	onOpen(): void {
+		this.modalEl.addClass('cc-modal');
 		const { contentEl } = this;
 		contentEl.empty();
-		contentEl.createEl('h2', { text: 'Import Notion Export' });
+		contentEl.createEl('h2', { text: 'Import Notion export' });
 		contentEl.createEl('p', {
 			text: 'Pick the exported Notion folder, then a destination for the new board.',
 		});
 
 		const step1 = contentEl.createDiv();
 		step1.createEl('h3', { text: '1. Source folder (Notion export)' });
-		const sourcePathEl = step1.createEl('div', { cls: 'colorcoder-picker-path', text: 'not selected' });
+		const sourcePathEl = step1.createDiv({ cls: 'colorcoder-picker-path', text: 'Not selected' });
 		step1.createEl('button', { text: 'Choose…' }).addEventListener('click', () => {
 			new FolderPickerModal(this.app, 'Import from…', path => {
 				sourcePathEl.setText(path);
@@ -38,7 +40,7 @@ export class NotionImportModal extends Modal {
 
 		const step2 = contentEl.createDiv();
 		step2.createEl('h3', { text: '2. Destination folder' });
-		const destPathEl = step2.createEl('div', { cls: 'colorcoder-picker-path', text: 'not selected' });
+		const destPathEl = step2.createDiv({ cls: 'colorcoder-picker-path', text: 'Not selected' });
 		let destPath = '';
 		step2.createEl('button', { text: 'Choose…' }).addEventListener('click', () => {
 			new FolderPickerModal(this.app, 'Import into…', path => {
@@ -47,7 +49,7 @@ export class NotionImportModal extends Modal {
 			}).open();
 		});
 
-		const startImportBtn = contentEl.createEl('button', { text: 'Start Import', cls: 'mod-cta' });
+		const startImportBtn = contentEl.createEl('button', { text: 'Start import', cls: 'mod-cta' });
 		startImportBtn.disabled = true;
 
 		const importNotion = async (sourcePath: string) => {

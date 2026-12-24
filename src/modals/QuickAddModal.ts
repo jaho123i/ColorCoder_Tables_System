@@ -1,25 +1,31 @@
-import { App, Modal, Notice, Setting, TFile } from 'obsidian';
+import { App, Modal, Notice, Setting, TFile, TFolder } from 'obsidian';
 import { ColumnSchema } from '../types/index';
-import { FieldNames } from '../core/task-file-manager';
+import type { ColorCoderManager } from '../core/ColorCoderManager';
+import { FieldNames, findFileNameCollisionInFolder, nextAvailableTaskFileName, sanitizeFileName } from '../core/task-file-manager';
 import { normalizePropertyValue } from '../core/property-types';
+import { valueToString } from '../core/value-utils';
 import { ConfirmModal } from './ConfirmModal';
+
+export function buildDuplicateFileConfirmation(taskName: string, existingFileName: string, proposedFileName: string): string {
+	return `A file named "${existingFileName}" already exists in this folder. Create the file as "${proposedFileName}" instead? The task name stays "${taskName}".`;
+}
 
 export class QuickAddModal extends Modal {
 	constructor(
 		app: App,
-		private manager: any,
+		private manager: ColorCoderManager,
 		private boardFile: TFile,
 		private schema: ColumnSchema[],
-		private properties: string[] = [],
 		private fieldNames?: FieldNames
 	) {
 		super(app);
 	}
 
 	onOpen(): void {
+		this.modalEl.addClass('cc-modal');
 		const { contentEl } = this;
 		contentEl.empty();
-		contentEl.createEl('h2', { text: 'Quick Add Task' });
+		contentEl.createEl('h2', { text: 'Quick add task' });
 
 		let title = '';
 		const extra: Record<string, unknown> = {};
@@ -80,7 +86,7 @@ export class QuickAddModal extends Modal {
 				new Setting(container)
 					.setName(prop.name)
 					.addDropdown(dropdown => {
-						dropdown.addOption('', '(none)');
+						dropdown.addOption('', '(None)');
 						for (const value of options) dropdown.addOption(value, value);
 						dropdown.setValue('');
 						dropdown.onChange(value => { if (value) extra[key] = value; });
@@ -144,7 +150,7 @@ export class QuickAddModal extends Modal {
 					.setName(prop.name)
 					.setDesc(prop.refBoardPath ? `Inside ${prop.refBoardPath}` : 'Any file, including another task')
 					.addText(text => text
-						.setPlaceholder('path/to/file')
+						.setPlaceholder('Path/to/file')
 						.onChange(value => { if (value.trim()) extra[key] = value.trim(); }));
 				return;
 			}
@@ -178,17 +184,19 @@ export class QuickAddModal extends Modal {
 						this.close();
 					} else if (result.conflict) {
 						// File already exists — warn and propose a "(1)" filename.
-						const base = String(payload.title).replace(/[\\/:*?"<>|#^[\]]/g, '').trim() || 'Untitled';
-						let suffix = 1;
-						let proposed = `${base} (${suffix}).md`;
-						while (this.app.vault.getAbstractFileByPath(`${folderPath}/${proposed}`)) {
-							suffix += 1;
-							proposed = `${base} (${suffix}).md`;
-						}
+						const taskName = valueToString(payload.title);
+						const base = sanitizeFileName(taskName);
+						const folderCandidate = this.app.vault.getAbstractFileByPath(folderPath);
+						const folder = folderCandidate instanceof TFolder
+							? folderCandidate
+							: (this.boardFile.parent instanceof TFolder ? this.boardFile.parent : null);
+						const proposed = nextAvailableTaskFileName(base, folder, folderPath, this.app.vault);
+						const existingFile = folder ? findFileNameCollisionInFolder(folder, `${base}.md`) : null;
+						const existingFileName = existingFile ? existingFile.name : `${base}.md`;
 						new ConfirmModal(
 							this.app,
 							'Task already exists',
-							`A file named "${base}.md" already exists in this folder. Create "${proposed}" instead?`,
+							buildDuplicateFileConfirmation(taskName, existingFileName, proposed),
 							async () => {
 								const retry = await this.manager.createTask(folderPath, payload, { fileName: proposed }, this.boardFile);
 								if (retry.success) {

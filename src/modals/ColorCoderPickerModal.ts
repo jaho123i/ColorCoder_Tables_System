@@ -11,6 +11,7 @@ export class ColorCoderPickerModal extends Modal {
 	}
 
 	onOpen(): void {
+		this.modalEl.addClass('cc-modal');
 		const { contentEl } = this;
 		contentEl.empty();
 		contentEl.createEl('h2', { text: 'Select a board' });
@@ -22,7 +23,7 @@ export class ColorCoderPickerModal extends Modal {
 
 		for (const board of this.boards) {
 			const row = contentEl.createDiv({ cls: 'colorcoder-picker-row' });
-			row.createEl('span', { text: board.basename });
+			row.createSpan({ text: board.basename });
 			row.createEl('small', {
 				text: board.parent?.path || '/',
 				cls: 'colorcoder-picker-path',

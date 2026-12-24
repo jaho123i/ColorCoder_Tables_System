@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { TaskFileSchema } from '../types/task-schema';
-import { BoardConfig, ViewConfig } from '../types/index';
+import { ViewConfig, ColorRule } from '../types/index';
 import { useBoardData, resolveGroupField, resolveSwimlaneField } from '../hooks/useBoardData';
 import { useDragAndDrop } from '../hooks/useDragAndDrop';
 import BoardToolbar from './BoardToolbar';
@@ -9,10 +9,9 @@ import BoardViewBody from './BoardViewBody';
 
 export interface BoardViewProps {
 	tasks: TaskFileSchema[];
-	boardConfig: BoardConfig;
 	view: ViewConfig;
-	colorRules?: import('../types/index').ColorRule[];
-	onMoveTask?: (taskFile: string, toColumnId: string, beforeTaskFile?: string | null) => void;
+	colorRules?: ColorRule[];
+	onMoveTask?: (taskFile: string, toColumnId: string, beforeTaskFile?: string | null, swimlaneId?: string) => void | Promise<void>;
 	onAddTask?: () => void;
 	onCardClick?: (task: TaskFileSchema) => void;
 	onBodyPreview?: (task: TaskFileSchema) => void;
@@ -32,7 +31,6 @@ export interface BoardViewProps {
 
 const BoardView = ({
 	tasks,
-	boardConfig,
 	view,
 	colorRules = [],
 	onMoveTask,
@@ -53,7 +51,6 @@ const BoardView = ({
 }: BoardViewProps) => {
 	const { columns, swimlanes, segments, activeSegmentId, setActiveSegment, colorFor } = useBoardData(
 		tasks,
-		boardConfig,
 		view,
 		colorRules,
 		propertyOptions,

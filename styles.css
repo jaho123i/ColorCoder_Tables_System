@@ -488,6 +488,8 @@
 	/* Negative top margin counters half the column-body gap (8px) so the line
 	   sits 4px from the card above and 4px from the card below. */
 	margin: -4px 0 4px 0;
+	transition: none;
+	animation: none;
 }
 
 /* End-of-column insertion line (after the last card). */
@@ -545,6 +547,36 @@
 	border-radius: var(--radius-m) var(--radius-m) 0 0;
 }
 
+body > .cc-drag-ghost {
+	position: fixed;
+	z-index: 10000;
+	display: block;
+	visibility: visible;
+	opacity: 0.95;
+	box-sizing: border-box;
+	margin: 0;
+	transform: none;
+	transition: none;
+	animation: none;
+	pointer-events: none;
+	user-select: none;
+	-webkit-user-select: none;
+	box-shadow: var(--shadow-l);
+	border-radius: var(--radius-m);
+}
+
+body > .cc-drag-ghost * {
+	pointer-events: none;
+}
+
+.board-view.cc-touch-dragging,
+.board-view.cc-touch-dragging * {
+	touch-action: none;
+	user-select: none;
+	-webkit-user-select: none;
+	-webkit-touch-callout: none;
+}
+
 /* "Show more / Show less" pagination control at the bottom of a column. */
 .board-column-show-more {
 	width: 100%;
@@ -579,6 +611,10 @@
 
 .board-card:active {
 	cursor: grabbing;
+}
+
+.board-card.is-dragging {
+	opacity: 0.35;
 }
 
 .board-card-title {
@@ -674,6 +710,17 @@ body.theme-dark .board-column-count {
 .colorcoder-picker-path {
 	color: var(--text-muted);
 	font-size: var(--font-ui-smaller);
+}
+
+/* ─── Drop indicators (drag-and-drop in settings editors) ──────── */
+
+.drop-indicator {
+	height: 2px;
+	background: var(--interactive-accent);
+	margin: 2px 0;
+	pointer-events: none;
+	border-radius: 1px;
+	box-shadow: 0 0 4px var(--interactive-accent);
 }
 
 /* ─── Property options editor (settings) ─────────────────────── */
@@ -933,29 +980,6 @@ body.theme-dark .board-column-count {
 	background: transparent;
 }
 
-/* Shrink Obsidian's toggle only ~2–3% inside our settings cards — just
-   enough to sit comfortably next to the description without changing the
-   feel of the native toggle. */
-.cc-settings-card .checkbox-container,
-.cc-customize-pane .checkbox-container {
-	width: 39px;
-	height: 21px;
-	border-radius: 11px;
-	flex: 0 0 39px;
-}
-
-.cc-settings-card .checkbox-container::after,
-.cc-customize-pane .checkbox-container::after {
-	width: 17px;
-	height: 17px;
-	transform: translateX(2px);
-}
-
-.cc-settings-card .checkbox-container.is-enabled::after,
-.cc-customize-pane .checkbox-container.is-enabled::after {
-	transform: translateX(20px);
-}
-
 /* Only on mobile let the control shrink so the toggle can't overlap the
    description; on PC the control keeps its natural width (a shrunk control
    made text inputs overlap their descriptions). */
@@ -1145,6 +1169,8 @@ body.is-mobile .cc-customize-pane .setting-item-control {
 	justify-content: center;
 	font-size: var(--font-ui-smaller);
 	line-height: 1;
+	background-color: var(--cc-rule-bg);
+	color: var(--cc-rule-text);
 }
 
 .cc-rule-column {
@@ -1849,4 +1875,56 @@ body.is-mobile .cc-apply-split .mod-cta {
 .cc-modal .modal-content,
 .cc-body-preview-modal .modal-content {
 	scrollbar-gutter: stable;
+}
+
+/* ─── Plugin modals: persistent action footer layout ──────────── */
+
+/* Height-constrained flex column: the plugin modal is capped at 85vh
+   (85dvh where supported). The header and tab bar never shrink, the scroll
+   area flexes (flex: 1 1 auto; min-height: 0; overflow-y: auto), and the
+   action footer sits outside the scroll area. */
+.cc-modal,
+.cc-body-preview-modal {
+	max-height: 85vh;
+	max-height: 85dvh;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+.cc-modal .modal-content,
+.cc-body-preview-modal .modal-content {
+	display: flex;
+	flex-direction: column;
+	max-height: 85vh;
+	max-height: 85dvh;
+	overflow: hidden;
+}
+.cc-modal .modal-content > h2,
+.cc-modal .modal-content > .cc-settings-tabs,
+.cc-modal .modal-content > .modal-button-container {
+	flex-shrink: 0;
+}
+/* Scroll area: the only scroll container inside the modal column. */
+.cc-modal-scroll {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+}
+.cc-modal-scroll .cc-customize-pane.is-hidden {
+	display: none;
+}
+
+/* Remove the top gap Obsidian's modal chrome adds (the height of the modal
+   close button) on the modal container, the modal content, and the first
+   heading. Right padding on title rows is kept. */
+.cc-modal,
+.cc-body-preview-modal,
+.cc-modal .modal-content,
+.cc-body-preview-modal .modal-content {
+	padding-top: 0;
+	margin-top: 0;
+}
+.cc-modal .modal-content > :first-child,
+.cc-body-preview-modal .modal-content > :first-child {
+	margin-top: 0;
 }

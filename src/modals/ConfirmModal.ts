@@ -6,7 +6,7 @@ export class ConfirmModal extends Modal {
 		app: App,
 		private title: string,
 		private message: string,
-		private onConfirm: () => void,
+		private onConfirm: () => void | Promise<void>,
 		private confirmLabel = 'Delete',
 		private onCancel?: () => void,
 		private danger = false
@@ -15,6 +15,7 @@ export class ConfirmModal extends Modal {
 	}
 
 	onOpen(): void {
+		this.modalEl.addClass('cc-modal');
 		const { contentEl } = this;
 		contentEl.empty();
 		contentEl.createEl('h2', { text: this.title });
@@ -33,7 +34,7 @@ export class ConfirmModal extends Modal {
 		new Setting(contentEl)
 			.addButton(button => button
 				.setButtonText('Cancel')
-				.setWarning()
+				.setClass('mod-warning')
 				.onClick(() => {
 					this.close();
 					this.onCancel?.();
@@ -44,7 +45,7 @@ export class ConfirmModal extends Modal {
 					.setCta()
 					.onClick(() => {
 						this.close();
-						this.onConfirm();
+						void this.onConfirm();
 					});
 				if (this.danger) confirmBtn.setDisabled(true);
 			});

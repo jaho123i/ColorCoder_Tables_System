@@ -7,13 +7,14 @@ export class PromptModal extends Modal {
 		private title: string,
 		private message: string,
 		private initialValue: string,
-		private onConfirm: (value: string) => void,
+		private onConfirm: (value: string) => void | Promise<void>,
 		private confirmLabel = 'OK'
 	) {
 		super(app);
 	}
 
 	onOpen(): void {
+		this.modalEl.addClass('cc-modal');
 		const { contentEl } = this;
 		contentEl.empty();
 		contentEl.createEl('h2', { text: this.title });
@@ -26,14 +27,14 @@ export class PromptModal extends Modal {
 				.onChange(v => { value = v; }))
 			.addButton(button => button
 				.setButtonText('Cancel')
-				.setWarning()
+				.setClass('mod-warning')
 				.onClick(() => this.close()))
 			.addButton(button => button
 				.setButtonText(this.confirmLabel)
 				.setCta()
 				.onClick(() => {
 					this.close();
-					this.onConfirm(value.trim());
+					void this.onConfirm(value.trim());
 				}));
 	}
 

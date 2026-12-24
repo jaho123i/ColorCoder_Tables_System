@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { TaskFileSchema } from '../types/task-schema';
-import { ColorOutput } from '../core/color-coding';
+import { ColorOutput, hexToRgba } from '../core/color-coding';
 import { BoardColumn } from './BoardColumn';
 import { DragAndDropHandlers } from '../hooks/useDragAndDrop';
 import { BoardColumnData } from '../hooks/useBoardData';
@@ -43,6 +43,9 @@ export const BoardSwimlane = ({
 	color = null,
 }: BoardSwimlaneProps) => {
 	const headerStyle = colorGroupPanels && color ? { color: color.bgColor } : undefined;
+	const panelStyle = colorGroupPanels && color
+		? { background: hexToRgba(color.bgColor, 0.12) }
+		: undefined;
 	// Track drag-over state for the swimlane (highlight when any column is dragged over).
 	// Use a boolean with a small timeout to handle column-to-column transitions
 	// within the same swimlane without flickering.
@@ -87,7 +90,7 @@ export const BoardSwimlane = ({
 
 		if (scrollAmount !== 0) {
 			container.scrollLeft += scrollAmount;
-			scrollFrameRef.current = requestAnimationFrame(scrollLoop);
+			scrollFrameRef.current = window.requestAnimationFrame(scrollLoop);
 		} else {
 			scrollFrameRef.current = null;
 		}
@@ -100,7 +103,7 @@ export const BoardSwimlane = ({
 		if (isDraggingRef.current) {
 			mousePosRef.current = { x: e.clientX };
 			if (!scrollFrameRef.current) {
-				scrollFrameRef.current = requestAnimationFrame(scrollLoop);
+				scrollFrameRef.current = window.requestAnimationFrame(scrollLoop);
 			}
 		}
 	}, [scrollLoop]);
@@ -118,19 +121,17 @@ export const BoardSwimlane = ({
 	// Set up global listeners when drag starts.
 	const handleDragStart = React.useCallback(() => {
 		isDraggingRef.current = true;
-		document.addEventListener('dragover', handleGlobalDragOver);
-		document.addEventListener('dragend', handleGlobalDragEnd);
+		activeDocument.addEventListener('dragover', handleGlobalDragOver);
+		activeDocument.addEventListener('dragend', handleGlobalDragEnd);
 	}, [handleGlobalDragOver, handleGlobalDragEnd]);
 
-	// Wrap onColumnDrop to include the swimlane ID. Accept the swimlaneId parameter
-	// passed by BoardColumn (which receives it as a prop) so the correct target
-	// swimlane is always forwarded, even if the component is reused.
-	const onColumnDrop = (columnId: string, beforeTaskFile?: string | null, swimlaneId?: string) => (e: React.DragEvent) => {
-		dnd.onColumnDrop(columnId, beforeTaskFile, swimlaneId ?? id)(e);
-	};
 	// Wrap onCardDragStart to include the swimlane ID.
 	const onCardDragStart = (task: TaskFileSchema, columnId: string, swimlaneId?: string) => (e: React.DragEvent) => {
 		dnd.onCardDragStart(task, columnId, swimlaneId ?? id)(e);
+	};
+	// Wrap onCardTouchStart to include the swimlane ID.
+	const onCardTouchStart = (task: TaskFileSchema, columnId: string, swimlaneId?: string) => (e: React.TouchEvent) => {
+		dnd.onCardTouchStart(task, columnId, swimlaneId ?? id)(e);
 	};
 
 	const handleDragLeave = (e: React.DragEvent) => {
@@ -163,7 +164,7 @@ export const BoardSwimlane = ({
 		// Trigger horizontal auto-scroll
 		mousePosRef.current = { x: e.clientX };
 		if (!scrollFrameRef.current) {
-			scrollFrameRef.current = requestAnimationFrame(scrollLoop);
+			scrollFrameRef.current = window.requestAnimationFrame(scrollLoop);
 		}
 	};
 
@@ -177,7 +178,7 @@ export const BoardSwimlane = ({
 		// Cancel auto-scroll
 		mousePosRef.current = null;
 		if (scrollFrameRef.current) {
-			cancelAnimationFrame(scrollFrameRef.current);
+			window.cancelAnimationFrame(scrollFrameRef.current);
 			scrollFrameRef.current = null;
 		}
 	}, []);
@@ -192,27 +193,28 @@ export const BoardSwimlane = ({
 			}
 			mousePosRef.current = null;
 			if (scrollFrameRef.current) {
-				cancelAnimationFrame(scrollFrameRef.current);
+				window.cancelAnimationFrame(scrollFrameRef.current);
 				scrollFrameRef.current = null;
 			}
 		};
-		window.addEventListener('dragend', onDragEnd);
-		return () => window.removeEventListener('dragend', onDragEnd);
+		activeWindow.addEventListener('dragend', onDragEnd);
+		return () => activeWindow.removeEventListener('dragend', onDragEnd);
 	}, []);
 
 	// Cleanup global listeners on unmount.
 	React.useEffect(() => {
 		return () => {
 			if (dragLeaveTimer.current) window.clearTimeout(dragLeaveTimer.current);
-			if (scrollFrameRef.current) cancelAnimationFrame(scrollFrameRef.current);
-			document.removeEventListener('dragover', handleGlobalDragOver);
-			document.removeEventListener('dragend', handleGlobalDragEnd);
+			if (scrollFrameRef.current) window.cancelAnimationFrame(scrollFrameRef.current);
+			activeDocument.removeEventListener('dragover', handleGlobalDragOver);
+			activeDocument.removeEventListener('dragend', handleGlobalDragEnd);
 		};
 	}, [handleGlobalDragOver, handleGlobalDragEnd]);
 
 	return (
 		<div
 			className={`board-swimlane${hidden ? ' is-hidden' : ''}${isDragOver ? ' is-drag-over' : ''}`}
+			style={panelStyle}
 		>
 			<header
 				className="board-swimlane-header"
@@ -238,8 +240,7 @@ export const BoardSwimlane = ({
 							colorFor={colorFor}
 							onCardDragStart={onCardDragStart}
 							onCardDragEnd={dnd.onCardDragEnd}
-							onColumnDrop={onColumnDrop}
-							onColumnDragOver={dnd.onColumnDragOver}
+							onColumnDrop={dnd.onColumnDrop}
 							onCardClick={onCardClick}
 							onBodyPreview={onBodyPreview}
 							onFieldClick={onFieldClick}
@@ -251,6 +252,10 @@ export const BoardSwimlane = ({
 							color={column.color}
 							swimlaneId={id}
 							onSwimlaneDrop={handleColumnDrop}
+							dragIndicator={dnd.dragIndicator}
+							updateDropTarget={dnd.updateDropTarget}
+							clearDropIndicator={dnd.clearDropIndicator}
+							onCardTouchStart={onCardTouchStart}
 						/>
 					))}
 				</div>
