@@ -1,10 +1,13 @@
 {
-	"id": "colorcoder-tables",
-	"name": "ColorCoder Tables",
-	"version": "1.0.3",
-	"minAppVersion": "1.13.0",
-	"description": "2D Kanban/Swimlane task board with Task-as-File architecture, virtual grouping, and dynamic color coding.",
+	"id": "colorcoder-obsidian-tables",
+	"name": "ColorCoder Obsidian Tables",
+	"version": "1.1.0",
+	"minAppVersion": "1.8.7",
+	"description": "2D Kanban/Swimlane task board with Task-as-File architecture, virtual grouping, and dynamic color coding",
 	"author": "jaho123i",
 	"authorUrl": "https://github.com/jaho123i",
-	"isDesktopOnly": false
+	"isDesktopOnly": false,
+	"fundingUrl": {
+		"GitHub Sponsors": "https://github.com/sponsors/colorcoder"
+	}
 }

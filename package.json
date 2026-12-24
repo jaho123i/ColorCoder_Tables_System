@@ -1,6 +1,6 @@
 {
-  "name": "colorcoder-tables",
-  "version": "1.0.3",
+  "name": "colorcoder-obsidian-tables",
+  "version": "1.1.0",
   "description": "2D Kanban/Swimlane task board for Obsidian with Task-as-File architecture",
   "main": "main.js",
   "type": "module",
@@ -19,7 +19,7 @@
     "task-management",
     "notion"
   ],
-  "license": "MIT",
+  "license": "GPL-3.0-only",
   "devDependencies": {
     "@eslint/js": "^9.0.0",
     "@types/node": "^22.0.0",
