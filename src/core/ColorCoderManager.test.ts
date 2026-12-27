@@ -104,6 +104,114 @@ describe('Board config serialization', () => {
 	});
 });
 
+describe('v1.0.3 upgrade compatibility', () => {
+	const legacySchema: BoardConfig['schema'] = [
+		{
+			id: 'Status',
+			name: 'Status',
+			type: 'select',
+			visible: true,
+			width: 160,
+			options: [{ value: 'To do' }, { value: 'In progress' }, { value: 'Done' }],
+		},
+	];
+	const legacyViews: ViewConfig[] = [
+		{
+			id: 'default',
+			type: 'board',
+			filters: [],
+			sorts: [],
+			hiddenColumns: [],
+			columnWidths: {},
+			groupByColumnId: 'Status',
+			swimlaneColumnId: 'Priority',
+		},
+	];
+	const legacyRule: NonNullable<BoardConfig['colorRules']>[number] = {
+		id: 'r1',
+		name: 'High priority',
+		kind: 'condition',
+		columnId: 'Priority',
+		operator: 'is',
+		value: 'High',
+		backgroundColor: '#fee',
+		textColor: '#900',
+		priority: 0,
+	};
+	const legacyBoardLines = [
+		'---',
+		'ccBoard: true',
+		`schema: ${JSON.stringify(legacySchema)}`,
+		`views: ${JSON.stringify(legacyViews)}`,
+		'pageSize: 30',
+		'colorGroupPanels: true',
+		'cardFontSize: 16',
+		'compactMode: true',
+		'createdAtFieldName: "Created At"',
+		'updatedAtFieldName: "Updated At"',
+	];
+	const legacyBoardWithRules = [
+		...legacyBoardLines,
+		`colorRules: ${JSON.stringify([legacyRule])}`,
+		'---',
+		'',
+	].join('\n');
+	const legacyBoardWithoutRules = [
+		...legacyBoardLines,
+		'---',
+		'',
+	].join('\n');
+
+	it('loads a v1.0.3 board without losing schema, views, per-board settings, or color rules', async () => {
+		const result = await deserializeBoardConfig(mockVault(legacyBoardWithRules), {} as unknown as MockFile);
+		expect(result.schema).toEqual(legacySchema);
+		expect(result.views).toEqual(legacyViews);
+		expect(result.pageSize).toBe(30);
+		expect(result.colorGroupPanels).toBe(true);
+		expect(result.cardFontSize).toBe(16);
+		expect(result.compactMode).toBe(true);
+		expect(result.createdAtFieldName).toBe('Created At');
+		expect(result.updatedAtFieldName).toBe('Updated At');
+		expect(result.colorRules).toEqual([legacyRule]);
+	});
+
+	it('migrates a v1.0.3 board lacking colorRules while preserving schema, views, and per-board settings', async () => {
+		const boardFile = makeFile('Legacy/ColorCoder-board.md');
+		const folder = makeFolder('Legacy');
+		boardFile.parent = folder;
+		folder.children.push(boardFile);
+		const root = makeFolder('');
+		root.children.push(folder);
+		const writes: string[] = [];
+		const vault = {
+			getRoot: () => root,
+			cachedRead: () => Promise.resolve(legacyBoardWithoutRules),
+			modify: (_f: unknown, content: string) => { writes.push(content); return Promise.resolve(); },
+		};
+		const settings: PluginSettings = {
+			databaseFileName: 'ColorCoder-board',
+			defaultBoardConfig: { schema: [], views: [] },
+			colorRules: [legacyRule],
+		};
+		const manager = new ColorCoderManager({ vault } as unknown as App, 'ColorCoder-board', settings);
+
+		const migrated = await manager.migrateBoardColorRules();
+
+		expect(migrated).toBe(1);
+		expect(writes).toHaveLength(1);
+		const result = await deserializeBoardConfig(mockVault(writes[0]), boardFile);
+		expect(result.schema).toEqual(legacySchema);
+		expect(result.views).toEqual(legacyViews);
+		expect(result.pageSize).toBe(30);
+		expect(result.colorGroupPanels).toBe(true);
+		expect(result.cardFontSize).toBe(16);
+		expect(result.compactMode).toBe(true);
+		expect(result.createdAtFieldName).toBe('Created At');
+		expect(result.updatedAtFieldName).toBe('Updated At');
+		expect(result.colorRules).toEqual([legacyRule]);
+	});
+});
+
 describe('createBoard', () => {
 	it('snapshots the current plugin General settings into the new board', async () => {
 		const created: { path: string; content: string }[] = [];

@@ -26,7 +26,7 @@ export class ColorCoderSettingTab extends PluginSettingTab {
 		return [];
 	}
 
-	display(): void {
+	update(): void {
 		this.renderSettings();
 	}
 
@@ -47,7 +47,7 @@ export class ColorCoderSettingTab extends PluginSettingTab {
 	}
 
 	private renderBody(containerEl: HTMLElement): void {
-		new Setting(containerEl).setName('ColorCoder tables').setHeading();
+		new Setting(containerEl).setName('Tables').setHeading();
 
 		// ── Submenu tab bar ─────────────────────────────────────
 		const tabs = containerEl.createDiv({ cls: 'cc-settings-tabs' });

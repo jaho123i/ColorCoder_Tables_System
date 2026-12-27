@@ -1,4 +1,4 @@
-# ColorCoder Obsidian Tables
+# ColorCoder Tables
 
 A 2D Kanban/Swimlane task board plugin for Obsidian with Task-as-File architecture, virtual grouping, and dynamic color coding.
 
@@ -20,19 +20,19 @@ A 2D Kanban/Swimlane task board plugin for Obsidian with Task-as-File architectu
 Copy these 3 built files from the repo into your vault's plugin folder:
 
 ```
-main.js            → <vault>/.obsidian/plugins/colorcoder-obsidian-tables/main.js
-manifest.json      → <vault>/.obsidian/plugins/colorcoder-obsidian-tables/manifest.json
-styles.css         → <vault>/.obsidian/plugins/colorcoder-obsidian-tables/styles.css
+main.js            → <vault>/.obsidian/plugins/colorcoder-tables/main.js
+manifest.json      → <vault>/.obsidian/plugins/colorcoder-tables/manifest.json
+styles.css         → <vault>/.obsidian/plugins/colorcoder-tables/styles.css
 ```
 
-Then enable **ColorCoder Obsidian Tables** in Obsidian → Settings → Community plugins.
+Then enable **ColorCoder Tables** in Obsidian → Settings → Community plugins.
 
 ### For developers
 
 1. Clone this repository into your Obsidian vault's `.obsidian/plugins/` folder
 2. Run `npm install` to install dependencies
 3. Run `npm run build` to build the plugin
-4. Enable "ColorCoder Obsidian Tables" in Obsidian's Community Plugins settings
+4. Enable "ColorCoder Tables" in Obsidian's Community Plugins settings
 
 ## Quick Start
 

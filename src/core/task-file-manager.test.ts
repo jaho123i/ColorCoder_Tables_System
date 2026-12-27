@@ -176,6 +176,70 @@ describe('TaskFileManager', () => {
 		});
 	});
 
+	describe('v1.0.3 upgrade compatibility', () => {
+		const legacyTaskNote = [
+			'---',
+			'title: "Plan: Q1 launch"',
+			'Updated At: 2026-01-15 09:30',
+			'Created At: 2026-01-14 08:00',
+			'Status: In progress',
+			'Priority: High',
+			'Due date: 2026-02-01',
+			'Tags: [home, work]',
+			'Time: < 15 min',
+			'Estimate: 5',
+			'Notes: "Alpha: Beta"',
+			'---',
+			'Body notes for the launch',
+			'Assignee:: Anna',
+			'',
+		].join('\n');
+
+		it('reads a v1.0.3 task note and preserves properties, lists, timestamps, and inline fields', async () => {
+			const mockFile = new MockTFile('Plan Q1 launch.md');
+			mockApp.vault.getAbstractFileByPath.mockReturnValue(mockFile);
+			mockApp.vault.read.mockResolvedValue(legacyTaskNote);
+
+			const result = await manager.readTask('Plan Q1 launch.md');
+
+			expect(result.success).toBe(true);
+			expect(result.data?.title).toBe('Plan: Q1 launch');
+			expect(result.data?.Status).toBe('In progress');
+			expect(result.data?.Priority).toBe('High');
+			expect(result.data?.['Due date']).toBe('2026-02-01');
+			expect(result.data?.Tags).toEqual(['home', 'work']);
+			expect(result.data?.Time).toBe('< 15 min');
+			expect(result.data?.Estimate).toBe('5');
+			expect(result.data?.Notes).toBe('Alpha: Beta');
+			expect(result.data?.['Created At']).toBe('2026-01-14 08:00');
+			expect(result.data?.['Updated At']).toBe('2026-01-15 09:30');
+			expect(result.data?.Assignee).toBe('Anna');
+			expect(result.data?._body).toContain('Body notes for the launch');
+		});
+
+		it('updates a v1.0.3 task note without dropping legacy properties, lists, or inline body fields', async () => {
+			const mockFile = new MockTFile('Plan Q1 launch.md');
+			mockApp.vault.getAbstractFileByPath.mockReturnValue(mockFile);
+			mockApp.vault.read.mockResolvedValue(legacyTaskNote);
+			mockApp.vault.modify.mockResolvedValue(undefined);
+
+			const result = await manager.updateTask('Plan Q1 launch.md', { Status: 'Done' });
+
+			expect(result.success).toBe(true);
+			const modified = mockApp.vault.modify.mock.calls[0][1] as string;
+			expect(modified).toContain('Assignee:: Anna');
+			const match = modified.match(/^---\n([\s\S]*?)\n---/);
+			expect(match).not.toBeNull();
+			const parsed = parseYaml(match ? match[1] : '') as Record<string, unknown>;
+			expect(parsed.Status).toBe('Done');
+			expect(parsed.Priority).toBe('High');
+			expect(parsed['Due date']).toBe('2026-02-01');
+			expect(parsed.Tags).toEqual(['home', 'work']);
+			expect(parsed.Notes).toBe('Alpha: Beta');
+			expect(parsed['Created At']).toBe('2026-01-14 08:00');
+		});
+	});
+
 	describe('createTask', () => {
 		const mockCreateSetup = () => {
 			const mockFolder = new MockTFolder('folder');
