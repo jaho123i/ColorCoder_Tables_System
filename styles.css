@@ -1386,20 +1386,22 @@ body.is-mobile .cc-customize-pane .setting-item-control {
 }
 
 .cc-gradient-table {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) 84px 84px 44px;
-	gap: 6px 8px;
-	align-items: center;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
 	border: 1px solid var(--background-modifier-border);
 	border-radius: var(--radius-m);
 	padding: 8px;
 	background: var(--background-secondary);
 }
 
-/* Rows participate in the table grid directly, so every cell lines up in
-   its column: Value | bg | text | action. */
+/* Each row is its own grid using the shared column tracks, so every cell
+   lines up in its column: Value | bg | text | action. */
 .cc-gradient-row {
-	display: contents;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 84px 84px 44px;
+	gap: 0 8px;
+	align-items: center;
 }
 
 /* Header row labels: column titles ("Value", "bg", "text", …). */
@@ -1850,9 +1852,9 @@ body.is-mobile .cc-apply-split .mod-cta {
 	/* Gradient editor on phones: keep the PC-style grid (value | bg | text |
 	   action in one row, columns aligned) but give the value column more room
 	   and larger text so it stays readable. */
-	.cc-gradient-table {
+	.cc-gradient-row {
 		grid-template-columns: minmax(0, 1fr) 72px 72px 40px;
-		gap: 6px 6px;
+		column-gap: 6px;
 	}
 	.cc-gradient-value input.cc-rule-value {
 		font-size: var(--font-ui-medium);
@@ -1886,7 +1888,6 @@ body.is-mobile .cc-apply-split .mod-cta {
 .cc-modal,
 .cc-body-preview-modal {
 	max-height: 85vh;
-	max-height: 85dvh;
 	display: flex;
 	flex-direction: column;
 	overflow: hidden;
@@ -1896,8 +1897,15 @@ body.is-mobile .cc-apply-split .mod-cta {
 	display: flex;
 	flex-direction: column;
 	max-height: 85vh;
-	max-height: 85dvh;
 	overflow: hidden;
+}
+@supports (height: 100dvh) {
+	.cc-modal,
+	.cc-body-preview-modal,
+	.cc-modal .modal-content,
+	.cc-body-preview-modal .modal-content {
+		max-height: 85dvh;
+	}
 }
 .cc-modal .modal-content > h2,
 .cc-modal .modal-content > .cc-settings-tabs,
