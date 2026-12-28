@@ -2,7 +2,7 @@
 
 A 2D Kanban and swimlane task board plugin for Obsidian. Every task is a Markdown file with YAML frontmatter, organized with typed properties, virtual grouping, and color rules.
 
-![Version](https://img.shields.io/badge/version-1.1.0-blue)
+![Version](https://img.shields.io/badge/version-1.1.1-blue)
 ![License](https://img.shields.io/badge/license-GPL--3.0-green)
 ![Obsidian](https://img.shields.io/badge/Obsidian-1.13.0%2B-purple)
 
