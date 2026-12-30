@@ -1853,8 +1853,9 @@ body.is-mobile .cc-apply-split .mod-cta {
 	   action in one row, columns aligned) but give the value column more room
 	   and larger text so it stays readable. */
 	.cc-gradient-row {
+		display: grid;
 		grid-template-columns: minmax(0, 1fr) 72px 72px 40px;
-		column-gap: 6px;
+		gap: 0 6px;
 	}
 	.cc-gradient-value input.cc-rule-value {
 		font-size: var(--font-ui-medium);
